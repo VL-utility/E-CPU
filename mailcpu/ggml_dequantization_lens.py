@@ -109,6 +109,7 @@ class DequantizedGGMLBlock:
     block_in_row: int
     tensor_file_offset: int
     source_revision: str = GGML_SOURCE_REVISION
+    source_blob_sha: str = GGML_SOURCE_BLOB_SHA
 
     def __post_init__(self) -> None:
         spec = CODECS.get(self.type_id)
@@ -129,8 +130,8 @@ class DequantizedGGMLBlock:
             raise GGMLDequantizationRefused("dequantized block coordinate is invalid")
         if type(self.tensor_file_offset) is not int or self.tensor_file_offset < 0:
             raise GGMLDequantizationRefused("dequantized block file offset is invalid")
-        if self.source_revision != GGML_SOURCE_REVISION:
-            raise GGMLDequantizationRefused("decoder source revision is not the pinned GGML revision")
+        if self.source_revision != GGML_SOURCE_REVISION or self.source_blob_sha != GGML_SOURCE_BLOB_SHA:
+            raise GGMLDequantizationRefused("decoder source revision/blob is not the pinned GGML source")
         object.__setattr__(self, "values_f32", values)
 
     @property
@@ -150,6 +151,7 @@ class DequantizedGGMLBlock:
             "block_in_row": self.block_in_row,
             "tensor_file_offset": self.tensor_file_offset,
             "source_revision": self.source_revision,
+            "source_blob_sha": self.source_blob_sha,
         }
         return hashlib.sha256(SCHEMA.encode("utf-8") + b"\x00" + _canonical(payload)).hexdigest()
 
@@ -173,7 +175,7 @@ class DequantizedGGMLBlock:
                 "repository": GGML_SOURCE_REPOSITORY,
                 "revision": self.source_revision,
                 "path": GGML_SOURCE_PATH,
-                "blob_sha": GGML_SOURCE_BLOB_SHA,
+                "blob_sha": self.source_blob_sha,
                 "type_path": GGML_TYPE_SOURCE_PATH,
             },
             "claims": {
