@@ -50,6 +50,8 @@ def _make_gguf(
     block_count: int = 4,
     alignment: int = 32,
     tensor_type: int = 0,
+    tokenizer_values: tuple[bytes, ...] | None = None,
+    header_note: bytes = b"",
 ) -> bytes:
     metadata = [
         _metadata("general.architecture", 8, _string(architecture.encode("ascii"))),
@@ -58,6 +60,15 @@ def _make_gguf(
         _metadata("split.count", 2, _u16(count)),
         _metadata("qwen3.block_count", 4, _u32(block_count)),
     ]
+    if header_note:
+        metadata.append(_metadata("vendor.shard_note", 8, _string(header_note)))
+    if tokenizer_values is not None:
+        tokenizer_payload = (
+            _u32(8)
+            + _u64(len(tokenizer_values))
+            + b"".join(_string(value) for value in tokenizer_values)
+        )
+        metadata.append(_metadata("tokenizer.ggml.tokens", 9, tokenizer_payload))
     tensors = [
         _tensor(name, tensor_type, position * 32)
         for position, name in enumerate(tensor_names)
@@ -84,6 +95,8 @@ def _ground(
     block_count: int = 4,
     alignment: int = 32,
     tensor_type: int = 0,
+    tokenizer_values: tuple[bytes, ...] | None = None,
+    header_note: bytes = b"",
 ) -> GGUFRepresentationGround:
     names = tensor_names or (f"shard{index}.weight",)
     data = _make_gguf(
@@ -94,6 +107,8 @@ def _ground(
         block_count=block_count,
         alignment=alignment,
         tensor_type=tensor_type,
+        tokenizer_values=tokenizer_values,
+        header_note=header_note,
     )
     path = root / f"shard-{index}-{count}-{architecture}-{block_count}-{alignment}-{tensor_type}.gguf"
     path.write_bytes(data)
@@ -214,3 +229,43 @@ def test_descriptor_digest_changes_when_one_shard_source_changes(tmp_path):
     first = GGUFShardSetGround.from_grounds((shard0a, shard1))
     second = GGUFShardSetGround.from_grounds((shard0b, shard1))
     assert first.descriptor_digest != second.descriptor_digest
+
+
+
+def test_shared_array_metadata_compares_structure_not_file_offsets_or_payload_bytes(tmp_path):
+    shard0 = _ground(
+        tmp_path,
+        index=0,
+        tokenizer_values=(b"a", b"b"),
+        header_note=b"short",
+    )
+    shard1 = _ground(
+        tmp_path,
+        index=1,
+        tokenizer_values=(b"one-is-longer", b"two"),
+        header_note=b"a much longer shard-local header note",
+    )
+
+    composed = GGUFShardSetGround.from_grounds((shard0, shard1))
+    tokens = composed.shared_selected_metadata["tokenizer.ggml.tokens"]
+
+    assert tokens["element_type"] == 8
+    assert tokens["count"] == 2
+    assert tokens["payload_verified"] is False
+    assert tokens["payload_bytes_compared"] is False
+    assert shard0.selected_metadata["tokenizer.ggml.tokens"]["value_offset"] != (
+        shard1.selected_metadata["tokenizer.ggml.tokens"]["value_offset"]
+    )
+    assert composed.descriptor_digest
+
+
+def test_shared_array_metadata_count_mismatch_is_rejected(tmp_path):
+    shard0 = _ground(
+        tmp_path, index=0, tokenizer_values=(b"a", b"b")
+    )
+    shard1 = _ground(
+        tmp_path, index=1, tokenizer_values=(b"a", b"b", b"c")
+    )
+
+    with pytest.raises(GGUFGroundRefused, match="shared metadata key"):
+        GGUFShardSetGround.from_grounds((shard0, shard1))
