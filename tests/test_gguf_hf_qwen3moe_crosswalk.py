@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mailcpu.gguf_model_ground import GGUFRepresentationGround
-from mailcpu.hf_model_ground import HFModelGround, HFModelGroundRefused
+from mailcpu.hf_model_ground import HFModelGround
 from mailcpu.gguf_hf_qwen3moe_crosswalk import (
     GGUFSemanticCrosswalkRefused,
     Qwen3MoEGGUFHFCrosswalk,
@@ -185,8 +185,11 @@ def test_crosswalk_refuses_architecture_aliases_without_exact_qwen3moe_identity(
 def test_crosswalk_refuses_hfg_family_mismatch(tmp_path):
     data = _qwen3moe_gguf()
     hfg = _hfg(model_type="qwen3")
-    with pytest.raises(HFGRefusalAlias):
-        pass
+    with pytest.raises(GGUFSemanticCrosswalkRefused, match="HFG family"):
+        Qwen3MoEGGUFHFCrosswalk.from_grounds(
+            _ground(tmp_path / "qwen3moe.gguf", data),
+            hfg,
+        )
 
 
 def test_crosswalk_refuses_any_missing_required_gguf_semantic_field(tmp_path):
