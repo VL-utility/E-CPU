@@ -477,21 +477,6 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 (expert_ffn, hidden, experts),
             )
         expected_roles = set(expected_by_role)
-        for layer in range(_positive(config, "num_hidden_layers")):
-            expected_roles.update({
-                f"layer.{layer}.attention_norm",
-                f"layer.{layer}.query_projection",
-                f"layer.{layer}.key_projection",
-                f"layer.{layer}.value_projection",
-                f"layer.{layer}.query_norm",
-                f"layer.{layer}.key_norm",
-                f"layer.{layer}.attention_output",
-                f"layer.{layer}.feed_forward_norm",
-                f"layer.{layer}.router",
-                f"layer.{layer}.expert_gate",
-                f"layer.{layer}.expert_up",
-                f"layer.{layer}.expert_down",
-            })
         if set(roles) != expected_roles:
             raise GGUFTensorRoleCrosswalkRefused("tensor-role records do not cover the complete declared Qwen3-MoE role set")
         for record in records:
