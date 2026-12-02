@@ -8,6 +8,7 @@ KV/session recovery.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from pathlib import Path, PurePosixPath
@@ -86,6 +87,66 @@ def _sha256_file(path: Path) -> tuple[str, int]:
         if owned_fd is not None:
             os.close(owned_fd)
     return digest.hexdigest(), size
+
+
+def validate_source_evidence(
+    source_evidence: Mapping[str, Any] | None,
+    *,
+    expected_content_digest: str,
+    expected_size_bytes: int,
+) -> str | None:
+    """Verify optional llm.asm SourceRef wrapper against one admitted model file.
+
+    The wire contract is Structural-Vision SourceRef v1. This validates the
+    canonical record digest and its content/length binding; it does not
+    authenticate provenance, origin, or claims made by the source recorder.
+    """
+    if source_evidence is None:
+        return None
+    if not isinstance(source_evidence, Mapping) or set(source_evidence) != {
+        "schema", "source_ref", "source_ref_digest"
+    }:
+        raise ComputationalBackendError("source_evidence wrapper fields are invalid")
+    if source_evidence.get("schema") != "llm-asm.source-evidence.v1":
+        raise ComputationalBackendError("unsupported llm.asm source-evidence wrapper schema")
+    record = source_evidence.get("source_ref")
+    if not isinstance(record, Mapping) or set(record) != {
+        "schema", "source_id", "revision", "content_digest", "scope", "locator", "provenance"
+    }:
+        raise ComputationalBackendError("Structural-Vision SourceRef v1 fields are invalid")
+    source_schema = "structural-vision.source-ref.v1"
+    if record.get("schema") != source_schema:
+        raise ComputationalBackendError("source evidence does not contain Structural-Vision SourceRef v1")
+    if record.get("scope") != "complete-object":
+        raise ComputationalBackendError("llm.asm model source evidence must declare complete-object scope")
+    if record.get("content_digest") != expected_content_digest:
+        raise ComputationalBackendError("SourceRef content digest differs from admitted model component bytes")
+    locator = record.get("locator")
+    if not isinstance(locator, Mapping):
+        raise ComputationalBackendError("SourceRef locator must be an object")
+    length = locator.get("byte_length")
+    if type(length) is not int or length != expected_size_bytes:
+        raise ComputationalBackendError("SourceRef byte_length differs from admitted model component size")
+    if not isinstance(record.get("source_id"), str) or not record["source_id"].strip():
+        raise ComputationalBackendError("SourceRef source_id is invalid")
+    if not isinstance(record.get("revision"), str) or not record["revision"].strip():
+        raise ComputationalBackendError("SourceRef revision is invalid")
+    if not isinstance(record.get("provenance"), Mapping):
+        raise ComputationalBackendError("SourceRef provenance must be an object")
+    try:
+        canonical = json.dumps(
+            dict(record),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ComputationalBackendError("SourceRef cannot be represented as canonical JSON") from exc
+    actual = hashlib.sha256(source_schema.encode("utf-8") + b"\x00" + canonical).hexdigest()
+    if source_evidence.get("source_ref_digest") != actual:
+        raise ComputationalBackendError("Structural-Vision SourceRef domain-separated digest mismatch")
+    return actual
 
 
 def llm_asm_adapter_digest() -> str:
@@ -230,6 +291,12 @@ class LlmAsmEngineAdapter:
 
             if self.engine_executable.is_symlink():
                 raise ComputationalBackendError("engine_executable must not be a symlink")
+            validate_source_evidence(
+                manifest.metadata.get("source_evidence"),
+                expected_content_digest=component.content_digest,
+                expected_size_bytes=component.size_bytes,
+            )
+
             engine_path = self.engine_executable.resolve(strict=True)
             engine_digest = llm_asm_engine_digest(self.engine_executable)
             if engine_digest != profile.implementation_digest:
