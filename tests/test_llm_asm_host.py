@@ -4,8 +4,15 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import platform
+import sys
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or platform.machine().lower() not in {"x86_64", "amd64"},
+    reason="llm.asm Engine ABI host adapter currently requires Linux x86-64",
+)
 
 from mailcpu.computational_host import (
     ComputationalBackendError,
