@@ -186,6 +186,25 @@ class Qwen3MoEGGUFHFCrosswalk:
                 "status": "matched",
             })
 
+        if "qwen3moe.hidden_activation" in observed:
+            actual_activation = observed["qwen3moe.hidden_activation"]
+            expected_activation = hfg.configuration.get("hidden_act")
+            if type(actual_activation) is not str or type(expected_activation) is not str:
+                raise GGUFSemanticCrosswalkRefused("hidden activation metadata must be explicit text")
+            if actual_activation != expected_activation:
+                raise GGUFSemanticCrosswalkRefused(
+                    f"configuration mismatch: qwen3moe.hidden_activation={actual_activation!r} "
+                    f"but HFG hidden_act={expected_activation!r}"
+                )
+            records.append({
+                "gguf_key": "qwen3moe.hidden_activation",
+                "hfg_configuration_key": "hidden_act",
+                "observed_value": actual_activation,
+                "expected_value": expected_activation,
+                "comparison": "exact-text",
+                "status": "matched",
+            })
+
         # Some GGUF producers preserve this MoE policy; the pinned
         # llama.cpp Qwen3-MoE converter does not write it in its Qwen class.
         # Absence therefore remains unresolved instead of inheriting a default.
@@ -276,6 +295,11 @@ class Qwen3MoEGGUFHFCrosswalk:
             },
             "correspondences": [dict(record) for record in self.correspondences],
             "unresolved_semantics": [
+                *(
+                    []
+                    if any(record.get("hfg_configuration_key") == "hidden_act" for record in self.correspondences)
+                    else ["HFG hidden_act is not represented in this GGUF artifact's observed metadata"]
+                ),
                 *(
                     []
                     if any(record.get("hfg_configuration_key") == "norm_topk_prob" for record in self.correspondences)
