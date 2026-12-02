@@ -21,6 +21,7 @@ SCHEMA = "mailcpu.ggml-block-dequantization-lens.v1"
 GGML_SOURCE_REPOSITORY = "ggml-org/llama.cpp"
 GGML_SOURCE_REVISION = "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4"
 GGML_SOURCE_PATH = "src/ggml-quants.c"
+GGML_SOURCE_BLOB_SHA = "40ffe1e6bfda4797708607684c0de332aec3e06e"
 GGML_TYPE_SOURCE_PATH = "include/ggml.h"
 
 CODECS = {
@@ -172,6 +173,7 @@ class DequantizedGGMLBlock:
                 "repository": GGML_SOURCE_REPOSITORY,
                 "revision": self.source_revision,
                 "path": GGML_SOURCE_PATH,
+                "blob_sha": GGML_SOURCE_BLOB_SHA,
                 "type_path": GGML_TYPE_SOURCE_PATH,
             },
             "claims": {
