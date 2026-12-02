@@ -13,7 +13,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Any, BinaryIO, Mapping
+from typing import Any, BinaryIO
 
 from .computational_objects import ComputationalObjectManifest
 from .gguf_model_ground import (
