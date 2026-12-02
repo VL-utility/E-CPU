@@ -89,6 +89,9 @@ This must remain separate from E-CPU's existing architecture and weight work:
 
 ## 6. First HFG configuration correspondence
 
+The GGUF reader now retains the selected Qwen3-MoE scalar metadata used by the source-pinned crosswalk, including integer shape/architecture fields, FLOAT32/FLOAT64 norm and RoPE values, optional activation text, optional expert-normalization BOOL, and the tokenizer token-array count. This is a bounded selected-metadata projection; unselected keys remain in the raw inventory only.
+
+
 The first family-specific bridge is implemented in [GGUF-HFG-001](GGUF_HF_QWEN3MOE_CROSSWALK_001.md). It pins the Qwen3-MoE conversion mapping to a specific llama.cpp revision and checks observed GGUF values for architecture, layer count, context, embedding width, dense/expert feed-forward widths, expert counts, attention geometry, RMS epsilon, RoPE base, and tokenizer array count against E-CPU's HFG descriptor.
 
 This remains a configuration crosswalk. It does not turn the GGUF architecture string into a semantic Model Ground, authenticate a transcribed HF config file, map tensor names to operator roles, or prove model numerics. The next missing bridge is tensor-role correspondence over the GGUF directory and MWS-003 packed parameter space.
