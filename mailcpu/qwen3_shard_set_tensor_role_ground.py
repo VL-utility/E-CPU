@@ -267,7 +267,7 @@ class Qwen3ShardSetTensorRoleGround:
             "tie_policy_evidence": tie_evidence,
             "claims": {
                 "tensor_names_and_shapes_mapped": required_verified and not contradictions,
-                "every_role_binds_exact_source_shard": True,
+                "every_observed_role_binds_exact_source_shard": True,
                 "operator_semantics_verified": False,
                 "parameter_values_verified": False,
                 "packed_values_dequantized": False,
