@@ -819,6 +819,7 @@ from .llm_asm_host import (
     LlmAsmEngineAdapter,
     llm_asm_adapter_digest,
     llm_asm_engine_digest,
+    validate_source_evidence,
 )
 
 from .computational_session import (
@@ -1881,6 +1882,7 @@ __all__ = [
     "TransitComputationalHost",
     "llm_asm_adapter_digest",
     "llm_asm_engine_digest",
+    "validate_source_evidence",
     "admit_computational_artifact_directory",
     "build_computational_host_event",
     "make_computational_host_operator",
