@@ -104,15 +104,15 @@ def test_q4_1_unsigned_nibbles_apply_scale_and_minimum():
 def test_q5_0_high_bit_plane_is_applied_to_both_nibble_halves():
     raw = struct.pack("<eI", 0.5, 0xFFFFFFFF) + bytes([0x10] * 16)
     values = dequantize_ggml_block(6, raw)
-    assert values[:16] == tuple([0.5] * 16)
-    assert values[16:] == tuple([0.0] * 16)
+    assert values[:16] == tuple([0.0] * 16)
+    assert values[16:] == tuple([0.5] * 16)
 
 
 def test_q5_1_high_bit_plane_scale_and_minimum_are_applied():
     raw = struct.pack("<eeI", 0.5, -2.0, 0xFFFFFFFF) + bytes([0x10] * 16)
     values = dequantize_ggml_block(7, raw)
-    assert values[:16] == tuple([6.5] * 16)
-    assert values[16:] == tuple([6.0] * 16)
+    assert values[:16] == tuple([6.0] * 16)
+    assert values[16:] == tuple([6.5] * 16)
 
 
 def test_q8_0_signed_integer_codes_decode_to_binary32():
@@ -152,8 +152,8 @@ def test_nonfinite_half_scale_is_refused():
     [
         (2, struct.pack("<e", 0.5) + bytes([0x10] * 16), [-4.0] * 16 + [-3.5] * 16),
         (3, struct.pack("<ee", 0.5, -1.0) + bytes([0x10] * 16), [-1.0] * 16 + [-0.5] * 16),
-        (6, struct.pack("<eI", 0.5, 0xFFFFFFFF) + bytes([0x10] * 16), [0.5] * 16 + [0.0] * 16),
-        (7, struct.pack("<eeI", 0.5, -2.0, 0xFFFFFFFF) + bytes([0x10] * 16), [6.5] * 16 + [6.0] * 16),
+        (6, struct.pack("<eI", 0.5, 0xFFFFFFFF) + bytes([0x10] * 16), [0.0] * 16 + [0.5] * 16),
+        (7, struct.pack("<eeI", 0.5, -2.0, 0xFFFFFFFF) + bytes([0x10] * 16), [6.0] * 16 + [6.5] * 16),
         (8, struct.pack("<e32b", 0.25, *([2] * 32)), [0.5] * 32),
     ],
 )
