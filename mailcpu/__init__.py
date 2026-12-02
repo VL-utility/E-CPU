@@ -819,6 +819,15 @@ from .gguf_model_ground import (
     GGUFGroundRefused,
     GGUFRepresentationGround,
 )
+from .gguf_hf_crosswalk import (
+    GGUFHFCrosswalkRefused,
+    Qwen3GGUFHFCrosswalk,
+    qwen3_gguf_hf_crosswalk,
+)
+from .gguf_hf_qwen3moe_tensor_roles import (
+    GGUFTensorRoleCrosswalkRefused,
+    Qwen3MoEGGUFTensorRoleCrosswalk,
+)
 from .gguf_hf_qwen3moe_crosswalk import (
     GGUFSemanticCrosswalkRefused,
     Qwen3MoEGGUFHFCrosswalk,
@@ -1905,6 +1914,11 @@ __all__ = [
     "LocalComputationalHost",
     "GGUFGroundRefused",
     "GGUFRepresentationGround",
+    "GGUFHFCrosswalkRefused",
+    "Qwen3GGUFHFCrosswalk",
+    "qwen3_gguf_hf_crosswalk",
+    "GGUFTensorRoleCrosswalkRefused",
+    "Qwen3MoEGGUFTensorRoleCrosswalk",
     "GGUFSemanticCrosswalkRefused",
     "Qwen3MoEGGUFHFCrosswalk",
     "PackedGGUFParameterSpace",
