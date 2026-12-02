@@ -267,14 +267,19 @@ class GGUFTensorEntry:
             raise GGUFGroundRefused("tensor rank is outside the supported range")
         if any(type(d) is not int or d < 1 or d > (1 << 63) - 1 for d in dimensions):
             raise GGUFGroundRefused("tensor dimensions must be positive signed-63-bit values")
-        if type(self.type_id) is not int or self.type_id < 0:
+        if type(self.type_id) is not int or not 0 <= self.type_id <= 0xFFFFFFFF:
             raise GGUFGroundRefused("tensor type ID is invalid")
         expected_name, expected_block_elements, expected_block_bytes = GGML_TYPES.get(
             self.type_id, (f"UNKNOWN_{self.type_id}", None, None)
         )
         if self.type_name != expected_name:
             raise GGUFGroundRefused("tensor type name differs from the pinned GGML registry")
-        if self.block_elements != expected_block_elements or self.block_bytes != expected_block_bytes:
+        if (
+            self.block_elements != expected_block_elements
+            or self.block_bytes != expected_block_bytes
+            or (self.block_elements is not None and type(self.block_elements) is not int)
+            or (self.block_bytes is not None and type(self.block_bytes) is not int)
+        ):
             raise GGUFGroundRefused("tensor block geometry differs from the pinned GGML registry")
         if type(self.tensor_offset) is not int or self.tensor_offset < 0:
             raise GGUFGroundRefused("tensor-relative offset must be nonnegative")
@@ -290,7 +295,11 @@ class GGUFTensorEntry:
                 raise GGUFGroundRefused("tensor contiguous dimension is not block-divisible")
             rows = math.prod(dimensions[1:]) if len(dimensions) > 1 else 1
             expected_bytes = (dimensions[0] // expected_block_elements) * expected_block_bytes * rows
-            if expected_bytes > MAX_U64 or self.encoded_bytes != expected_bytes:
+            if (
+                expected_bytes > MAX_U64
+                or type(self.encoded_bytes) is not int
+                or self.encoded_bytes != expected_bytes
+            ):
                 raise GGUFGroundRefused("tensor encoded byte extent differs from the pinned codec law")
             if self.layout_status not in {"verified", "exact-alias"}:
                 raise GGUFGroundRefused("known tensor codec must have a verified byte layout")
