@@ -88,6 +88,16 @@ def _sha256_file(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def llm_asm_adapter_digest() -> str:
+    """Return the exact E-CPU adapter source digest for backend-profile binding.
+
+    This records the adapter implementation bytes, not a signed package identity
+    or proof that the source was reviewed or safely installed.
+    """
+    digest, _ = _sha256_file(Path(__file__))
+    return digest
+
+
 def llm_asm_engine_digest(engine_executable: str | os.PathLike[str]) -> str:
     """Return the exact SHA-256 that belongs in ComputationalBackendProfile.
 
@@ -192,6 +202,7 @@ class LlmAsmEngineAdapter:
             configuration = profile.configuration
             expected = {
                 "engine_abi": "v1",
+                "adapter_digest": llm_asm_adapter_digest(),
                 "model_component": self.model_component,
                 "gpu_index": self.gpu_index,
                 "timeout_seconds": self.timeout_seconds,
