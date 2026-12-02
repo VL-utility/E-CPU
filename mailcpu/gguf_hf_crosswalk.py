@@ -101,6 +101,55 @@ class FieldRelation:
         }
 
 
+def _hfg_binding(hf: HFModelGround) -> tuple[str, Mapping[str, Any], str, str, str, str]:
+    """Read the public typed HFG descriptor, retaining its source provenance."""
+    to_dict = getattr(hf, "to_dict", None)
+    payload = to_dict() if callable(to_dict) else {}
+    if not isinstance(payload, Mapping):
+        raise GGUFHFCrosswalkRefused("HFModelGround.to_dict() must return a mapping")
+
+    def value(names: tuple[str, ...], payload_names: tuple[str, ...] | None = None) -> Any:
+        for name in names:
+            candidate = getattr(hf, name, None)
+            if candidate is not None:
+                return candidate
+        for name in payload_names or names:
+            candidate = payload.get(name)
+            if candidate is not None:
+                return candidate
+        return None
+
+    configuration = value(("configuration", "config"))
+    if not isinstance(configuration, Mapping):
+        raise GGUFHFCrosswalkRefused("HFModelGround must expose a normalized configuration mapping")
+    family = value(("family", "model_family"))
+    if family is None:
+        family = configuration.get("model_type")
+    repository = value(("repository", "repo_id"))
+    revision = value(("revision", "commit_sha", "pinned_revision"))
+    observation_scope = value(("observation_scope", "evidence_scope", "scope"))
+    if type(repository) is not str or not repository or type(revision) is not str or not revision:
+        raise GGUFHFCrosswalkRefused("HFModelGround repository/revision provenance is incomplete")
+    if type(family) is not str or not family:
+        raise GGUFHFCrosswalkRefused("HFModelGround family is not explicit")
+
+    digest = value(("descriptor_digest", "digest"))
+    identity_basis = "HFG-descriptor-digest"
+    if digest is None:
+        # Some HFG revisions expose only the immutable typed serialization.
+        # Bind that record under a local domain instead of inventing an upstream digest.
+        digest = hashlib.sha256(
+            b"mailcpu.hfg-record-binding.v1\x00" + _canonical(payload)
+        ).hexdigest()
+        identity_basis = "canonical-HFG-to-dict-record"
+    if (
+        type(digest) is not str or len(digest) != 64
+        or any(character not in "0123456789abcdef" for character in digest)
+    ):
+        raise GGUFHFCrosswalkRefused("HFModelGround descriptor identity is invalid")
+    return family, configuration, digest, repository, revision, str(observation_scope or "unspecified")
+
+
 def _relation(
     *,
     field_name: str,
@@ -153,27 +202,16 @@ def qwen3_gguf_hf_crosswalk(
         raise TypeError("gguf must be a GGUFRepresentationGround")
     if not isinstance(hf, HFModelGround):
         raise TypeError("hf must be a source-pinned HFModelGround")
-    try:
-        hf_family = hf.family
-        config = hf.configuration
-        hf_descriptor_digest = hf.descriptor_digest
-        hf_repository = hf.repository
-        hf_revision = hf.revision
-        hf_observation_scope = hf.observation_scope
-    except AttributeError as exc:
-        raise GGUFHFCrosswalkRefused("HFModelGround is missing a required source-pinned descriptor field") from exc
+    (
+        hf_family,
+        config,
+        hf_descriptor_digest,
+        hf_repository,
+        hf_revision,
+        hf_observation_scope,
+    ) = _hfg_binding(hf)
     if hf_family != "qwen3":
         raise GGUFHFCrosswalkRefused("crosswalk currently covers dense Qwen3 HF Grounds only")
-    if not isinstance(config, Mapping):
-        raise GGUFHFCrosswalkRefused("HFModelGround configuration must be a mapping")
-    if (
-        type(hf_descriptor_digest) is not str
-        or len(hf_descriptor_digest) != 64
-        or any(character not in "0123456789abcdef" for character in hf_descriptor_digest)
-    ):
-        raise GGUFHFCrosswalkRefused("HFModelGround descriptor digest is invalid")
-    if type(hf_repository) is not str or not hf_repository or type(hf_revision) is not str or not hf_revision:
-        raise GGUFHFCrosswalkRefused("HFModelGround repository/revision provenance is incomplete")
     if gguf.architecture != "qwen3":
         raise GGUFHFCrosswalkRefused("GGUF general.architecture must be exactly 'qwen3'")
     if not gguf.is_single_file_model:
@@ -289,6 +327,7 @@ def qwen3_gguf_hf_crosswalk(
         "hf_repository": hf_repository,
         "hf_revision": hf_revision,
         "hf_observation_scope": hf_observation_scope,
+        "hf_identity_basis": "HFG-descriptor-digest" if getattr(hf, "descriptor_digest", None) is not None or getattr(hf, "digest", None) is not None else "canonical-HFG-to-dict-record",
         "family": "qwen3",
         "relations": [relation.to_dict() for relation in relations],
         "verified_fields": list(verified),
