@@ -31,6 +31,7 @@ ROLE_MAP_REVISION = "ee4671584cbb7da8a281e7ee846c61083fb63f58"
 ROLE_MAP_CONVERTER_PATH = "convert_hf_to_gguf.py"
 ROLE_MAP_CONVERTER_BLOB_SHA = "11fa4a353cd8eedd92156f487ed409c06b5810e6"
 ROLE_MAP_CONSTANTS_PATH = "gguf-py/gguf/constants.py"
+MAX_U63 = (1 << 63) - 1
 ROLE_MAP_CONSTANTS_BLOB_SHA = "d2b4c86b28152347ab4695e16d15a48a8c97e562"
 
 
@@ -110,9 +111,19 @@ def _canonical(value: Any) -> bytes:
 
 def _positive_int(config: Mapping[str, Any], key: str) -> int:
     value = config.get(key)
-    if type(value) is not int or value <= 0:
-        raise Qwen3TensorRoleGroundRefused(f"HF configuration {key!r} must be a positive integer")
+    if type(value) is not int or not 1 <= value <= MAX_U63:
+        raise Qwen3TensorRoleGroundRefused(
+            f"HF configuration {key!r} must be a positive signed-63-bit integer"
+        )
     return value
+
+
+def _checked_product(a: int, b: int, label: str) -> int:
+    if type(a) is not int or type(b) is not int or a < 0 or b < 0:
+        raise Qwen3TensorRoleGroundRefused(f"{label} has invalid dimensions")
+    if a and b > MAX_U63 // a:
+        raise Qwen3TensorRoleGroundRefused(f"{label} exceeds the signed-63-bit dimension limit")
+    return a * b
 
 
 def _role_specs(config: Mapping[str, Any]) -> tuple[tuple[str, str, str, tuple[int, ...], bool], ...]:
@@ -123,10 +134,10 @@ def _role_specs(config: Mapping[str, Any]) -> tuple[tuple[str, str, str, tuple[i
     kv_heads = _positive_int(config, "num_key_value_heads")
     head_dim = _positive_int(config, "head_dim")
     intermediate = _positive_int(config, "intermediate_size")
-    if heads * head_dim <= 0 or kv_heads * head_dim <= 0:
-        raise Qwen3TensorRoleGroundRefused("Qwen3 attention projection geometry overflows")
-    if hidden > (1 << 63) // max(heads, kv_heads, head_dim, intermediate, vocab, 1):
-        raise Qwen3TensorRoleGroundRefused("Qwen3 expected tensor geometry exceeds the bounded profile")
+    query_width = _checked_product(heads, head_dim, "Qwen3 query projection width")
+    key_value_width = _checked_product(kv_heads, head_dim, "Qwen3 key/value projection width")
+    _checked_product(hidden, vocab, "Qwen3 embedding matrix size")
+    _checked_product(hidden, intermediate, "Qwen3 MLP matrix size")
 
     roles: list[tuple[str, str, str, tuple[int, ...], bool]] = [
         ("token_embedding", "model.embed_tokens.weight", "token_embd.weight", (hidden, vocab), True),
@@ -137,10 +148,10 @@ def _role_specs(config: Mapping[str, Any]) -> tuple[tuple[str, str, str, tuple[i
         hf_prefix = f"model.layers.{layer}."
         roles.extend([
             ("input_norm", hf_prefix + "input_layernorm.weight", gguf_prefix + "attn_norm.weight", (hidden,), True),
-            ("query_projection", hf_prefix + "self_attn.q_proj.weight", gguf_prefix + "attn_q.weight", (hidden, heads * head_dim), True),
-            ("key_projection", hf_prefix + "self_attn.k_proj.weight", gguf_prefix + "attn_k.weight", (hidden, kv_heads * head_dim), True),
+            ("query_projection", hf_prefix + "self_attn.q_proj.weight", gguf_prefix + "attn_q.weight", (hidden, query_width), True),
+            ("key_projection", hf_prefix + "self_attn.k_proj.weight", gguf_prefix + "attn_k.weight", (hidden, key_value_width), True),
             ("value_projection", hf_prefix + "self_attn.v_proj.weight", gguf_prefix + "attn_v.weight", (hidden, kv_heads * head_dim), True),
-            ("attention_output_projection", hf_prefix + "self_attn.o_proj.weight", gguf_prefix + "attn_output.weight", (heads * head_dim, hidden), True),
+            ("attention_output_projection", hf_prefix + "self_attn.o_proj.weight", gguf_prefix + "attn_output.weight", (query_width, hidden), True),
             ("query_norm", hf_prefix + "self_attn.q_norm.weight", gguf_prefix + "attn_q_norm.weight", (head_dim,), True),
             ("key_norm", hf_prefix + "self_attn.k_norm.weight", gguf_prefix + "attn_k_norm.weight", (head_dim,), True),
             ("post_attention_norm", hf_prefix + "post_attention_layernorm.weight", gguf_prefix + "ffn_norm.weight", (hidden,), True),
@@ -162,6 +173,20 @@ def _role_specs(config: Mapping[str, Any]) -> tuple[tuple[str, str, str, tuple[i
 class Qwen3TensorRoleGround:
     evidence: Mapping[str, Any]
     identity: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.evidence, Mapping):
+            raise Qwen3TensorRoleGroundRefused("role Ground evidence must be a mapping")
+        canonical = _canonical(self.evidence)
+        expected = hashlib.sha256(SCHEMA.encode("utf-8") + b"\\x00" + canonical).hexdigest()
+        if (
+            type(self.identity) is not str
+            or len(self.identity) != 64
+            or any(character not in "0123456789abcdef" for character in self.identity)
+            or self.identity != expected
+        ):
+            raise Qwen3TensorRoleGroundRefused("role Ground identity does not match its canonical evidence")
+        object.__setattr__(self, "evidence", _freeze(_plain(self.evidence)))
 
     @classmethod
     def build(
