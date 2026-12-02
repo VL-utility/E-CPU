@@ -343,3 +343,20 @@ def test_preflight_rejects_single_file_source_ref_for_multi_file_artifact(tmp_pa
             shard_components=declared,
             hf_ground=hf,
         )
+
+def test_external_per_component_source_refs_are_not_accepted_unless_manifest_bound(tmp_path):
+    root = tmp_path / "artifact"
+    manifest, profile, hf, declared, _ = _build_artifact(root)
+
+    with pytest.raises(GGUFModelSetAdmissionRefused, match="bound inside the artifact manifest"):
+        admit_dense_qwen3_model_set(
+            manifest=manifest,
+            artifact_root=root,
+            profile=profile,
+            shard_components=declared,
+            hf_ground=hf,
+            source_evidence_by_component={
+                "weights/part-a.gguf": {"schema": "unbound"},
+                "weights/part-b.gguf": {"schema": "unbound"},
+            },
+        )
