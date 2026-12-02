@@ -8,7 +8,9 @@ from dataclasses import replace
 
 import pytest
 
+from mailcpu.computational_objects import ComputationalObjectStore
 from mailcpu.gguf_model_ground import GGUFRepresentationGround
+from mailcpu.packed_gguf_weight_ground import PackedGGUFWeightSnapshot
 from mailcpu.hf_model_ground import HFModelGround
 from mailcpu.gguf_hf_qwen3moe_crosswalk import Qwen3MoEGGUFHFCrosswalk
 from mailcpu.gguf_hf_qwen3moe_tensor_roles import (
@@ -20,6 +22,21 @@ from mailcpu.gguf_hf_qwen3moe_tensor_roles import (
 REPOSITORY = "Qwen/Qwen3-30B-A3B"
 REVISION = "e187836637046dedaf8a1f27c91bf65c5175cc97"
 HFR_SHARD = "model.safetensors"
+
+
+class _MemoryPages:
+    page_size = 4096
+
+    def __init__(self):
+        self.pages = {}
+
+    def put_page(self, page):
+        digest = hashlib.sha256(page).hexdigest()
+        self.pages[digest] = page
+        return digest
+
+    def get_page(self, digest):
+        return self.pages[digest]
 
 
 def _u32(value):
@@ -421,6 +438,46 @@ def test_tied_output_head_records_native_loader_duplicate_fallback(tmp_path):
     assert "duplicates token_embd" in output["shape_law"]
     assert crosswalk.tensor_roles_admitted
     assert crosswalk.to_dict()["evidence_status"]["semantic_model_ground_admitted"] is False
+
+
+def test_tensor_roles_bind_exact_mws003_packed_snapshot_objects(tmp_path):
+    config = _config()
+    hfg = _make_hfg(config)
+    path = tmp_path / "qwen3moe.gguf"
+    gguf = _make_gguf(path, config=config)
+    store = ComputationalObjectStore(_MemoryPages(), chunk_size=4096)
+    snapshot = PackedGGUFWeightSnapshot.ingest(gguf, path, store)
+
+    crosswalk = Qwen3MoEGGUFTensorRoleCrosswalk.from_grounds(
+        gguf,
+        hfg,
+        packed_snapshot=snapshot,
+    )
+    descriptor = crosswalk.to_dict()
+    assert descriptor["packed_snapshot_identity"] == snapshot.identity
+    assert descriptor["evidence_status"]["packed_snapshot_bound"] is True
+    roles = {record["role"]: record for record in descriptor["role_records"]}
+    target = roles["layer.0.query_projection"]["gguf_target"]
+    assert target["packed_object_digest"] == snapshot.manifest_for("blk.0.attn_q.weight").content_digest
+    assert descriptor["evidence_status"]["gguf_parameter_payloads_compared_to_hfr"] is False
+    assert descriptor["evidence_status"]["dequantization_performed"] is False
+
+
+def test_tensor_roles_refuse_packed_snapshot_from_another_gguf_source(tmp_path):
+    config = _config()
+    hfg = _make_hfg(config)
+    path_a = tmp_path / "qwen3moe-a.gguf"
+    path_b = tmp_path / "qwen3moe-b.gguf"
+    gguf_a = _make_gguf(path_a, config=config)
+    gguf_b = _make_gguf(path_b, config=config)
+    store = ComputationalObjectStore(_MemoryPages(), chunk_size=4096)
+    snapshot_b = PackedGGUFWeightSnapshot.ingest(gguf_b, path_b, store)
+    with pytest.raises(GGUFTensorRoleCrosswalkRefused, match="different GGUF representation/source"):
+        Qwen3MoEGGUFTensorRoleCrosswalk.from_grounds(
+            gguf_a,
+            hfg,
+            packed_snapshot=snapshot_b,
+        )
 
 
 def test_tensor_role_descriptor_is_immutable_after_identity(model_pair):
