@@ -17,6 +17,7 @@ from mailcpu.computational_host import (
 from mailcpu.llm_asm_host import (
     IMPLEMENTATION_ID,
     LlmAsmEngineAdapter,
+    llm_asm_adapter_digest,
     llm_asm_engine_digest,
 )
 
@@ -107,6 +108,7 @@ def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0
         runtime_versions={"engine_abi": "1", "fixture": "test"},
         configuration={
             "engine_abi": "v1",
+            "adapter_digest": llm_asm_adapter_digest(),
             "model_component": "model.gguf",
             "gpu_index": 0,
             "timeout_seconds": timeout,
