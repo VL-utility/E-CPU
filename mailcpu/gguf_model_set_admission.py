@@ -290,11 +290,14 @@ def admit_dense_qwen3_model_set(
         )
     manifest_evidence_map = manifest.metadata.get("source_evidence_by_component")
     if source_evidence_by_component is not None:
-        if not isinstance(source_evidence_by_component, Mapping):
+        if (
+            not isinstance(source_evidence_by_component, Mapping)
+            or not isinstance(manifest_evidence_map, Mapping)
+        ):
             raise GGUFModelSetAdmissionRefused(
                 "source_evidence_by_component must be a mapping bound inside the artifact manifest"
             )
-        if manifest_evidence_map is None or dict(source_evidence_by_component) != dict(manifest_evidence_map):
+        if dict(source_evidence_by_component) != dict(manifest_evidence_map):
             raise GGUFModelSetAdmissionRefused(
                 "per-component SourceRefs must be identical to the records bound inside the artifact manifest"
             )
