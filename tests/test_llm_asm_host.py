@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 import platform
@@ -335,6 +336,43 @@ def test_backend_profile_must_declare_every_observed_tensor_codec(tmp_path):
     with pytest.raises(ComputationalBackendError, match="does not declare tensor types: Q8_0"):
         adapter.load(manifest, tmp_path / "artifact", bad_profile)
     host.unload()
+
+
+def test_runnable_example_binds_representation_ground_and_emits_receipt(tmp_path):
+    root = tmp_path / "example-artifact"
+    root.mkdir()
+    model = _gguf_test_model()
+    (root / "model.gguf").write_bytes(model)
+    evidence = tmp_path / "model.source-evidence.json"
+    evidence.write_text(json.dumps(_source_evidence(model)), encoding="utf-8")
+    engine = tmp_path / "example-engine"
+    engine.write_text(FAKE_ENGINE, encoding="utf-8")
+    engine.chmod(0o755)
+    example = Path(__file__).resolve().parents[1] / "examples" / "llm_asm_ground_host.py"
+    completed = subprocess.run(
+        [
+            sys.executable, str(example),
+            "--engine", str(engine),
+            "--artifact-root", str(root),
+            "--model-component", "model.gguf",
+            "--source-evidence-json", str(evidence),
+            "--supports-architecture", "qwen3",
+            "--supports-tensor-type", "F32",
+            "--supports-tensor-type", "Q8_0",
+            "--prompt", "hello model",
+            "--max-new-tokens", "3",
+            "--max-backend-tokens", "16",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=8,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    result = json.loads(completed.stdout)
+    assert result["gguf_representation_ground"]["architecture"] == "qwen3"
+    assert result["gguf_representation_ground"]["backend_admission"]["admitted"] is True
+    assert result["output"]["text"] == "hello world"
+    assert result["receipt"]["status"] == "EXECUTED"
 
 
 def test_resident_engine_generates_and_returns_ecpu_receipt(tmp_path):
