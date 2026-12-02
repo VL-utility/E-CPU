@@ -5,6 +5,8 @@ Example:
       --engine /opt/llm.asm/00-engine/bin/qwen35 \
       --artifact-root /models/qwen35 \
       --model-component model.gguf \
+      --supports-architecture qwen35moe \
+      --supports-tensor-type F32 --supports-tensor-type Q8_0 \
       --prompt "Explain this state transition." \
       --max-new-tokens 64
 
