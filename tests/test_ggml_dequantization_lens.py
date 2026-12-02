@@ -128,6 +128,12 @@ def test_q4_0_and_q8_0_codec_lens_reject_unknown_type_or_wrong_extent():
         dequantize_ggml_block(12, bytes(144))
     with pytest.raises(GGMLDequantizationRefused, match="exactly 18 bytes"):
         dequantize_ggml_block(2, bytes(17))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 20 bytes"):
+        dequantize_ggml_block(3, bytes(19))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 22 bytes"):
+        dequantize_ggml_block(6, bytes(21))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 24 bytes"):
+        dequantize_ggml_block(7, bytes(23))
     with pytest.raises(GGMLDequantizationRefused, match="exactly 34 bytes"):
         dequantize_ggml_block(8, bytes(33))
 
