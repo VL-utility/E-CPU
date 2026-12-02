@@ -259,6 +259,45 @@ class GGUFTensorEntry:
     layout_status: str
     alias_of: str | None = None
 
+    def __post_init__(self) -> None:
+        if type(self.name) is not str or not self.name or "\x00" in self.name:
+            raise GGUFGroundRefused("tensor name must be non-empty text without NUL")
+        dimensions = tuple(self.dimensions)
+        if not 1 <= len(dimensions) <= MAX_DIMENSIONS:
+            raise GGUFGroundRefused("tensor rank is outside the supported range")
+        if any(type(d) is not int or d < 1 or d > (1 << 63) - 1 for d in dimensions):
+            raise GGUFGroundRefused("tensor dimensions must be positive signed-63-bit values")
+        if type(self.type_id) is not int or self.type_id < 0:
+            raise GGUFGroundRefused("tensor type ID is invalid")
+        expected_name, expected_block_elements, expected_block_bytes = GGML_TYPES.get(
+            self.type_id, (f"UNKNOWN_{self.type_id}", None, None)
+        )
+        if self.type_name != expected_name:
+            raise GGUFGroundRefused("tensor type name differs from the pinned GGML registry")
+        if self.block_elements != expected_block_elements or self.block_bytes != expected_block_bytes:
+            raise GGUFGroundRefused("tensor block geometry differs from the pinned GGML registry")
+        if type(self.tensor_offset) is not int or self.tensor_offset < 0:
+            raise GGUFGroundRefused("tensor-relative offset must be nonnegative")
+        if type(self.file_offset) is not int or self.file_offset < 0:
+            raise GGUFGroundRefused("tensor file offset must be nonnegative")
+        if self.alias_of is not None and (type(self.alias_of) is not str or not self.alias_of):
+            raise GGUFGroundRefused("tensor alias target must be absent or a tensor name")
+        if expected_block_elements is None:
+            if self.encoded_bytes is not None or self.layout_status != "unknown-codec" or self.alias_of is not None:
+                raise GGUFGroundRefused("unknown/retired tensor codec must remain opaque")
+        else:
+            if dimensions[0] % expected_block_elements:
+                raise GGUFGroundRefused("tensor contiguous dimension is not block-divisible")
+            rows = math.prod(dimensions[1:]) if len(dimensions) > 1 else 1
+            expected_bytes = (dimensions[0] // expected_block_elements) * expected_block_bytes * rows
+            if expected_bytes > MAX_U64 or self.encoded_bytes != expected_bytes:
+                raise GGUFGroundRefused("tensor encoded byte extent differs from the pinned codec law")
+            if self.layout_status not in {"verified", "exact-alias"}:
+                raise GGUFGroundRefused("known tensor codec must have a verified byte layout")
+            if (self.layout_status == "exact-alias") != (self.alias_of is not None):
+                raise GGUFGroundRefused("tensor alias metadata and layout status disagree")
+        object.__setattr__(self, "dimensions", dimensions)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -309,18 +348,26 @@ class GGUFRepresentationGround:
         _require_sha256(self.source_content_digest, "source content digest")
         if type(self.source_size_bytes) is not int or self.source_size_bytes < 24:
             raise GGUFGroundRefused("source_size_bytes is invalid")
-        if self.gguf_version not in (2, 3):
+        if type(self.gguf_version) is not int or self.gguf_version not in (2, 3):
             raise GGUFGroundRefused("only GGUF v2 and v3 are admitted")
         if self.byte_order not in ("little", "big"):
             raise GGUFGroundRefused("invalid GGUF byte order")
         if self.byte_order == "big" and self.gguf_version < 3:
             raise GGUFGroundRefused("big-endian GGUF requires structural version 3")
-        if self.alignment < 1 or self.alignment > MAX_ALIGNMENT or self.alignment & (self.alignment - 1):
+        if type(self.alignment) is not int or self.alignment < 1 or self.alignment > MAX_ALIGNMENT or self.alignment & (self.alignment - 1):
             raise GGUFGroundRefused("alignment is outside the admitted power-of-two range")
-        if self.tensor_data_offset > self.source_size_bytes:
-            raise GGUFGroundRefused("tensor data begins beyond the source file")
-        if self.tensor_data_bytes != self.source_size_bytes - self.tensor_data_offset:
+        if type(self.tensor_data_offset) is not int or not 24 <= self.tensor_data_offset <= self.source_size_bytes:
+            raise GGUFGroundRefused("tensor data offset is outside the source file")
+        if type(self.tensor_data_bytes) is not int or self.tensor_data_bytes != self.source_size_bytes - self.tensor_data_offset:
             raise GGUFGroundRefused("tensor data span disagrees with source byte length")
+        if (
+            self.codec_registry_schema != CODEC_REGISTRY_SCHEMA
+            or self.gguf_spec_revision != GGUF_SPEC_REVISION
+            or self.gguf_spec_blob_sha != GGUF_SPEC_BLOB_SHA
+            or self.ggml_registry_blob_sha != GGML_REGISTRY_BLOB_SHA
+            or self.ggml_layout_blob_sha != GGML_LAYOUT_BLOB_SHA
+        ):
+            raise GGUFGroundRefused("representation codec registry provenance differs from the parser's pinned sources")
         if type(self.shard_index) is not int or self.shard_index < 0:
             raise GGUFGroundRefused("split shard index must be nonnegative")
         if type(self.shard_count) is not int or self.shard_count < 1 or self.shard_index >= self.shard_count:
@@ -329,9 +376,75 @@ class GGUFRepresentationGround:
             raise GGUFGroundRefused("architecture must be absent or non-empty text")
         if not isinstance(self.selected_metadata, Mapping):
             raise GGUFGroundRefused("selected metadata must be a mapping")
+        metadata = tuple(self.metadata_inventory)
+        tensors = tuple(self.tensors)
+        if not all(isinstance(entry, GGUFMetadataEntry) for entry in metadata):
+            raise GGUFGroundRefused("metadata inventory must contain typed GGUF entries")
+        if not tensors or not all(isinstance(tensor, GGUFTensorEntry) for tensor in tensors):
+            raise GGUFGroundRefused("tensor inventory must contain typed tensor entries")
+        if len({entry.key for entry in metadata}) != len(metadata):
+            raise GGUFGroundRefused("metadata inventory contains duplicate keys")
+        for entry in metadata:
+            if (
+                type(entry.key) is not str or not entry.key
+                or type(entry.value_type) is not int or entry.value_type not in _META_NAMES
+                or type(entry.value_offset) is not int or entry.value_offset < 0
+                or type(entry.value_bytes) is not int or entry.value_bytes < 0
+                or entry.value_offset > self.tensor_data_offset - entry.value_bytes
+            ):
+                raise GGUFGroundRefused("metadata inventory entry is outside the admitted header")
+        if len({tensor.name for tensor in tensors}) != len(tensors):
+            raise GGUFGroundRefused("tensor inventory contains duplicate names")
+        if self.selected_metadata.get("general.architecture") != self.architecture:
+            if self.architecture is not None or "general.architecture" in self.selected_metadata:
+                raise GGUFGroundRefused("architecture label differs from selected GGUF metadata")
+        if self.selected_metadata.get("general.alignment", DEFAULT_ALIGNMENT) != self.alignment:
+            raise GGUFGroundRefused("selected GGUF alignment differs from representation alignment")
+        if self.selected_metadata.get("split.count", 1) != self.shard_count:
+            raise GGUFGroundRefused("split count differs from selected GGUF metadata")
+        if self.selected_metadata.get("split.no", 0) != self.shard_index:
+            raise GGUFGroundRefused("split index differs from selected GGUF metadata")
+
+        spans: dict[tuple[int, int], list[GGUFTensorEntry]] = {}
+        for tensor in tensors:
+            if tensor.tensor_offset % self.alignment:
+                raise GGUFGroundRefused(f"tensor {tensor.name!r} is not aligned")
+            absolute = _checked_add(self.tensor_data_offset, tensor.tensor_offset, "tensor absolute file offset")
+            if tensor.file_offset != absolute or tensor.tensor_offset >= self.tensor_data_bytes:
+                raise GGUFGroundRefused(f"tensor {tensor.name!r} file address differs from the GGUF data span")
+            if tensor.encoded_bytes is not None:
+                end = _checked_add(tensor.tensor_offset, tensor.encoded_bytes, "tensor encoded extent")
+                if end > self.tensor_data_bytes:
+                    raise GGUFGroundRefused(f"tensor {tensor.name!r} extends beyond the GGUF data span")
+                spans.setdefault((tensor.tensor_offset, end), []).append(tensor)
+
+        ordered_spans = sorted(spans.items(), key=lambda item: (item[0][0], item[0][1]))
+        previous_end = -1
+        for span, entries in ordered_spans:
+            start, end = span
+            if start < previous_end:
+                raise GGUFGroundRefused("tensor inventory contains partially overlapping extents")
+            if len(entries) > 1:
+                first = next((entry for entry in entries if entry.layout_status == "verified"), None)
+                if first is None or first.alias_of is not None:
+                    raise GGUFGroundRefused("exact alias group must have one original tensor entry")
+                for entry in entries:
+                    if entry is first:
+                        continue
+                    if (
+                        entry.layout_status != "exact-alias"
+                        or entry.alias_of != first.name
+                        or entry.type_id != first.type_id
+                        or entry.dimensions != first.dimensions
+                    ):
+                        raise GGUFGroundRefused("exact tensor alias does not reference its identical source span")
+            elif entries[0].layout_status == "exact-alias":
+                raise GGUFGroundRefused("exact alias has no matching original tensor entry")
+            previous_end = max(previous_end, end)
+
         object.__setattr__(self, "selected_metadata", _freeze(_plain(self.selected_metadata)))
-        object.__setattr__(self, "metadata_inventory", tuple(self.metadata_inventory))
-        object.__setattr__(self, "tensors", tuple(self.tensors))
+        object.__setattr__(self, "metadata_inventory", metadata)
+        object.__setattr__(self, "tensors", tensors)
         _canonical(self.to_dict())
 
     @property
