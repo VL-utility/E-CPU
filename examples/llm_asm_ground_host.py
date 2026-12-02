@@ -80,24 +80,6 @@ def main(argv: list[str] | None = None) -> int:
         parser().error("--logical-time must be non-negative")
 
     try:
-        source_evidence = None
-        if args.source_evidence_json is not None:
-            with args.source_evidence_json.open("r", encoding="utf-8") as stream:
-                source_evidence = json.load(stream)
-
-        metadata = {
-            "model_component": component_name,
-            "engine_abi": "v1",
-        }
-        if source_evidence is not None:
-            metadata["source_evidence"] = source_evidence
-
-        manifest = admit_computational_artifact_directory(
-            args.artifact_root,
-            artifact_id=args.artifact_id,
-            artifact_kind="llm-model",
-            metadata=metadata,
-        )
         component_name = args.model_component
         if (
             not component_name
@@ -119,6 +101,25 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("model_component must be a non-symlink regular file")
         if not model_path.resolve(strict=True).is_relative_to(root):
             raise ValueError("model_component escapes the artifact root")
+
+        source_evidence = None
+        if args.source_evidence_json is not None:
+            with args.source_evidence_json.open("r", encoding="utf-8") as stream:
+                source_evidence = json.load(stream)
+
+        metadata = {
+            "model_component": component_name,
+            "engine_abi": "v1",
+        }
+        if source_evidence is not None:
+            metadata["source_evidence"] = source_evidence
+
+        manifest = admit_computational_artifact_directory(
+            root,
+            artifact_id=args.artifact_id,
+            artifact_kind="llm-model",
+            metadata=metadata,
+        )
         component = next(
             (item for item in manifest.components if item.path == component_name),
             None,
