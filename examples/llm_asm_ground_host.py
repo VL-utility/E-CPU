@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import sys
 
@@ -36,7 +36,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--engine", required=True, type=Path, help="static llm.asm Engine ABI v1 Linux executable")
     result.add_argument("--artifact-root", required=True, type=Path, help="directory containing the admitted model file")
-    result.add_argument("--model-component", required=True, help="model path relative to --artifact-root")
+    result.add_argument("--model-component", required=True, help="canonical relative GGUF path inside --artifact-root")
     result.add_argument("--source-evidence-json", type=Path, help="optional Structural-Vision SourceRef v1 wrapper")
     result.add_argument("--artifact-id", default="llm-asm:model@1")
     result.add_argument("--host-id", default="host-llm-asm-local")
@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_evidence = json.load(stream)
 
         metadata = {
-            "model_component": args.model_component,
+            "model_component": component_name,
             "engine_abi": "v1",
         }
         if source_evidence is not None:
@@ -98,13 +98,33 @@ def main(argv: list[str] | None = None) -> int:
             artifact_kind="llm-model",
             metadata=metadata,
         )
+        component_name = args.model_component
+        if (
+            not component_name
+            or "\\" in component_name
+            or "\x00" in component_name
+            or component_name.startswith("/")
+        ):
+            raise ValueError("model_component must be a non-empty relative POSIX path")
+        relative = PurePosixPath(component_name)
+        if (
+            relative.is_absolute()
+            or relative.as_posix() != component_name
+            or any(part in {"", ".", ".."} for part in relative.parts)
+        ):
+            raise ValueError("model_component must be a canonical non-traversing relative path")
+        root = args.artifact_root.resolve(strict=True)
+        model_path = root.joinpath(*relative.parts)
+        if model_path.is_symlink() or not model_path.is_file():
+            raise ValueError("model_component must be a non-symlink regular file")
+        if not model_path.resolve(strict=True).is_relative_to(root):
+            raise ValueError("model_component escapes the artifact root")
         component = next(
-            (item for item in manifest.components if item.path == args.model_component),
+            (item for item in manifest.components if item.path == component_name),
             None,
         )
         if component is None:
             raise ValueError("model_component is absent from the admitted artifact manifest")
-        model_path = args.artifact_root.joinpath(*Path(args.model_component).parts)
         ground = GGUFRepresentationGround.from_file(
             model_path,
             expected_content_digest=component.content_digest,
@@ -135,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
             configuration={
                 "engine_abi": "v1",
                 "adapter_digest": adapter_digest,
-                "model_component": args.model_component,
+                "model_component": component_name,
                 "gguf_representation_digest": ground.descriptor_digest,
                 "supported_architectures": tuple(args.supports_architecture),
                 "supported_tensor_types": tuple(args.supports_tensor_type),
@@ -148,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         adapter = LlmAsmEngineAdapter(
             engine_executable=args.engine,
-            model_component=args.model_component,
+            model_component=component_name,
             gpu_index=args.gpu,
             timeout_seconds=args.timeout_seconds,
             max_new_tokens=args.max_backend_tokens,
@@ -156,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         host = LocalComputationalHost(
             host_id=args.host_id,
             manifest=manifest,
-            artifact_root=args.artifact_root,
+            artifact_root=root,
             profile=profile,
             adapter=adapter,
         )
