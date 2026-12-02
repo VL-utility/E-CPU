@@ -207,9 +207,9 @@ def test_unknown_codec_can_be_composed_but_is_not_admitted(tmp_path):
 
 
 def test_descriptor_digest_changes_when_one_shard_source_changes(tmp_path):
-    shard0a = _ground(tmp_path, index=0, block_count=4)
-    shard0b = _ground(tmp_path, index=0, block_count=5)
-    shard1 = _ground(tmp_path, index=1, block_count=4)
+    shard0a = _ground(tmp_path, index=0, tensor_names=("original.weight",))
+    shard0b = _ground(tmp_path, index=0, tensor_names=("revised.weight",))
+    shard1 = _ground(tmp_path, index=1)
 
     first = GGUFShardSetGround.from_grounds((shard0a, shard1))
     second = GGUFShardSetGround.from_grounds((shard0b, shard1))
