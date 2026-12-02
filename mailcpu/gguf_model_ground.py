@@ -360,6 +360,8 @@ class GGUFRepresentationGround:
             raise GGUFGroundRefused("tensor data offset is outside the source file")
         if type(self.tensor_data_bytes) is not int or self.tensor_data_bytes != self.source_size_bytes - self.tensor_data_offset:
             raise GGUFGroundRefused("tensor data span disagrees with source byte length")
+        if self.tensor_data_offset % self.alignment:
+            raise GGUFGroundRefused("tensor data offset is not aligned to the declared GGUF alignment")
         if (
             self.codec_registry_schema != CODEC_REGISTRY_SCHEMA
             or self.gguf_spec_revision != GGUF_SPEC_REVISION
@@ -386,23 +388,35 @@ class GGUFRepresentationGround:
             raise GGUFGroundRefused("metadata inventory contains duplicate keys")
         for entry in metadata:
             if (
-                type(entry.key) is not str or not entry.key
+                type(entry.key) is not str or not entry.key or not entry.key.isascii()
                 or type(entry.value_type) is not int or entry.value_type not in _META_NAMES
                 or type(entry.value_offset) is not int or entry.value_offset < 0
                 or type(entry.value_bytes) is not int or entry.value_bytes < 0
                 or entry.value_offset > self.tensor_data_offset - entry.value_bytes
+                or (
+                    entry.array_element_type is not None
+                    and (type(entry.array_element_type) is not int or entry.array_element_type not in _META_NAMES)
+                )
+                or (
+                    entry.array_count is not None
+                    and (type(entry.array_count) is not int or not 0 <= entry.array_count <= MAX_ARRAY_ITEMS)
+                )
+                or ((entry.array_element_type is None) != (entry.array_count is None))
             ):
-                raise GGUFGroundRefused("metadata inventory entry is outside the admitted header")
+                raise GGUFGroundRefused("metadata inventory entry is outside the admitted header or type registry")
         if len({tensor.name for tensor in tensors}) != len(tensors):
             raise GGUFGroundRefused("tensor inventory contains duplicate names")
         if self.selected_metadata.get("general.architecture") != self.architecture:
             if self.architecture is not None or "general.architecture" in self.selected_metadata:
                 raise GGUFGroundRefused("architecture label differs from selected GGUF metadata")
-        if self.selected_metadata.get("general.alignment", DEFAULT_ALIGNMENT) != self.alignment:
+        selected_alignment = self.selected_metadata.get("general.alignment", DEFAULT_ALIGNMENT)
+        selected_split_count = self.selected_metadata.get("split.count", 1)
+        selected_split_index = self.selected_metadata.get("split.no", 0)
+        if type(selected_alignment) is not int or selected_alignment != self.alignment:
             raise GGUFGroundRefused("selected GGUF alignment differs from representation alignment")
-        if self.selected_metadata.get("split.count", 1) != self.shard_count:
+        if type(selected_split_count) is not int or selected_split_count != self.shard_count:
             raise GGUFGroundRefused("split count differs from selected GGUF metadata")
-        if self.selected_metadata.get("split.no", 0) != self.shard_index:
+        if type(selected_split_index) is not int or selected_split_index != self.shard_index:
             raise GGUFGroundRefused("split index differs from selected GGUF metadata")
 
         spans: dict[tuple[int, int], list[GGUFTensorEntry]] = {}
