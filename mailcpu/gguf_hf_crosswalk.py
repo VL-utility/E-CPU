@@ -16,6 +16,7 @@ from typing import Any, Mapping
 
 from .gguf_model_ground import GGUFRepresentationGround
 from .hf_model_ground import HFModelGround
+from .gguf_shard_set import GGUFShardSetGround
 
 
 SCHEMA = "mailcpu.qwen3-gguf-hf-crosswalk.v1"
@@ -253,3 +254,195 @@ def qwen3_gguf_hf_crosswalk(
     }
     identity = hashlib.sha256(SCHEMA.encode("utf-8") + b"\x00" + _canonical(evidence)).hexdigest()
     return Qwen3GGUFHFCrosswalk(evidence, identity)
+
+
+
+SHARD_SET_SCHEMA = "mailcpu.qwen3-gguf-shard-set-hf-crosswalk.v1"
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen3GGUFShardSetHFCrosswalk:
+    """Source-bound dense-Qwen3 configuration relation over a complete shard set."""
+
+    evidence: Mapping[str, Any]
+    identity: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.evidence, Mapping):
+            raise GGUFHFCrosswalkRefused("shard-set crosswalk evidence must be a mapping")
+        canonical = _canonical(dict(self.evidence))
+        expected = hashlib.sha256(
+            SHARD_SET_SCHEMA.encode("utf-8") + b"\\x00" + canonical
+        ).hexdigest()
+        if _sha256(self.identity, "shard-set crosswalk identity") != expected:
+            raise GGUFHFCrosswalkRefused(
+                "shard-set crosswalk identity does not match its evidence"
+            )
+        if (
+            self.evidence.get("schema") != SHARD_SET_SCHEMA
+            or self.evidence.get("outcome") != "GEOMETRY_MATCHED"
+        ):
+            raise GGUFHFCrosswalkRefused(
+                "Qwen3 shard-set crosswalk must have GEOMETRY_MATCHED evidence"
+            )
+        object.__setattr__(self, "evidence", _freeze(dict(self.evidence)))
+
+    @property
+    def outcome(self) -> str:
+        return str(self.evidence["outcome"])
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**_plain(self.evidence), "identity": self.identity}
+
+
+def qwen3_gguf_shard_set_hf_crosswalk(
+    gguf: GGUFShardSetGround,
+    hf: HFModelGround,
+) -> Qwen3GGUFShardSetHFCrosswalk:
+    """Compare common Qwen3 metadata across all GGUF shards with one HFG Ground.
+
+    The result proves only source-bound configuration correspondence and
+    tokenizer ARRAY element-type/count agreement. Token bytes are not decoded
+    or compared; tensor roles, packed values and numerical behavior remain
+    separate obligations.
+    """
+    if not isinstance(gguf, GGUFShardSetGround):
+        raise TypeError("gguf must be a GGUFShardSetGround")
+    family, config, hf_digest, hf_repository, hf_revision, hf_scope = _hfg_binding(hf)
+    if family != "qwen3" or gguf.architecture != "qwen3":
+        raise GGUFHFCrosswalkRefused(
+            "this crosswalk admits the dense qwen3 family only"
+        )
+    if any(
+        shard.gguf_version not in (2, 3) or shard.byte_order != "little"
+        for shard in gguf.shards
+    ):
+        raise GGUFHFCrosswalkRefused(
+            "dense-Qwen3 shard-set crosswalk requires little-endian GGUF v2/v3"
+        )
+
+    records: list[dict[str, Any]] = []
+    observed = gguf.shared_selected_metadata
+    for gguf_key, hf_key in _INTEGER_BINDINGS:
+        if gguf_key not in observed:
+            raise GGUFHFCrosswalkRefused(
+                f"required common GGUF metadata key is absent across shards: {gguf_key}"
+            )
+        actual = observed[gguf_key]
+        expected = config.get(hf_key)
+        if type(actual) is not int or type(expected) is not int or actual != expected:
+            raise GGUFHFCrosswalkRefused(
+                f"Qwen3 shard-set geometry mismatch: {gguf_key}={actual!r}, "
+                f"HFG {hf_key}={expected!r}"
+            )
+        records.append({
+            "gguf_key": gguf_key,
+            "hfg_key": hf_key,
+            "observed_value": actual,
+            "expected_value": expected,
+            "comparison": "exact-integer-common-to-all-shards",
+            "status": "matched",
+        })
+
+    for gguf_key, hf_key in _FLOAT_BINDINGS:
+        if gguf_key not in observed:
+            raise GGUFHFCrosswalkRefused(
+                f"required common GGUF metadata key is absent across shards: {gguf_key}"
+            )
+        actual = observed[gguf_key]
+        expected = config.get(hf_key)
+        if any(
+            type(value) not in (int, float) or isinstance(value, bool)
+            or not math.isfinite(float(value))
+            for value in (actual, expected)
+        ):
+            raise GGUFHFCrosswalkRefused(
+                f"Qwen3 shard-set float metadata {gguf_key} / {hf_key} is invalid"
+            )
+        tolerance = max(_FLOAT_ABS_TOL, abs(float(expected)) * _FLOAT_REL_TOL)
+        difference = abs(float(actual) - float(expected))
+        if difference > tolerance:
+            raise GGUFHFCrosswalkRefused(
+                f"Qwen3 shard-set float geometry mismatch: {gguf_key}={actual!r}, "
+                f"HFG {hf_key}={expected!r}"
+            )
+        records.append({
+            "gguf_key": gguf_key,
+            "hfg_key": hf_key,
+            "observed_value": float(actual),
+            "expected_value": float(expected),
+            "absolute_difference": difference,
+            "absolute_tolerance": tolerance,
+            "comparison": "bounded-float-common-to-all-shards",
+            "status": "matched",
+        })
+
+    tokens = observed.get("tokenizer.ggml.tokens")
+    if (
+        not isinstance(tokens, Mapping)
+        or type(tokens.get("count")) is not int
+        or type(tokens.get("element_type")) is not int
+        or tokens.get("element_type") != 8
+        or tokens.get("payload_verified") is not False
+        or tokens.get("payload_bytes_compared") is not False
+    ):
+        raise GGUFHFCrosswalkRefused(
+            "common GGUF tokenizer token ARRAY must have the expected STRING element type"
+        )
+    vocab_size = config.get("vocab_size")
+    if type(vocab_size) is not int or tokens["count"] != vocab_size:
+        raise GGUFHFCrosswalkRefused(
+            f"Qwen3 shard-set tokenizer token count {tokens.get('count')!r} "
+            f"differs from HFG vocab_size {vocab_size!r}"
+        )
+    records.append({
+        "gguf_key": "tokenizer.ggml.tokens",
+        "hfg_key": "vocab_size",
+        "observed_value": tokens["count"],
+        "expected_value": vocab_size,
+        "comparison": "exact-common-array-count-and-string-element-type",
+        "token_bytes_decoded": False,
+        "token_payloads_compared_across_shards": False,
+        "status": "matched",
+    })
+
+    aggregate = gguf.to_dict()
+    evidence = {
+        "schema": SHARD_SET_SCHEMA,
+        "outcome": "GEOMETRY_MATCHED",
+        "gguf_shard_set": {
+            "representation_digest": gguf.descriptor_digest,
+            "architecture": gguf.architecture,
+            "shard_count": gguf.shard_count,
+            "tensor_count": gguf.tensor_count,
+            "shards": aggregate["shards"],
+        },
+        "hfg": {
+            "descriptor_digest": hf_digest,
+            "repository": hf_repository,
+            "revision": hf_revision,
+            "family": family,
+            "observation_scope": hf_scope,
+            "raw_configuration_file_authenticated": False,
+        },
+        "source_mapping": {
+            "repository": LLAMA_CPP_REPOSITORY,
+            "revision": LLAMA_CPP_REVISION,
+            "source_blobs": dict(SOURCE_BLOBS),
+        },
+        "correspondences": records,
+        "claims": {
+            "configuration_geometry_matched": True,
+            "tensor_roles_mapped": False,
+            "tokenizer_array_structure_matched": True,
+            "tokenizer_payloads_compared_across_shards": False,
+            "tokenizer_semantics_verified": False,
+            "weight_payloads_verified": False,
+            "numerical_equivalence_verified": False,
+            "neural_execution_performed": False,
+        },
+    }
+    identity = hashlib.sha256(
+        SHARD_SET_SCHEMA.encode("utf-8") + b"\\x00" + _canonical(evidence)
+    ).hexdigest()
+    return Qwen3GGUFShardSetHFCrosswalk(evidence, identity)
