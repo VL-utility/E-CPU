@@ -481,6 +481,15 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             raise GGUFTensorRoleCrosswalkRefused("tensor-role records do not cover the complete declared Qwen3-MoE role set")
         for record in records:
             role = record["role"]
+            if role.startswith("layer."):
+                try:
+                    named_layer = int(role.split(".", 2)[1])
+                except (ValueError, IndexError) as exc:
+                    raise GGUFTensorRoleCrosswalkRefused("tensor role has an invalid layer-qualified name") from exc
+                if record["layer"] != named_layer:
+                    raise GGUFTensorRoleCrosswalkRefused("tensor role layer coordinate differs from its name")
+            elif record["layer"] is not None:
+                raise GGUFTensorRoleCrosswalkRefused("model-level tensor role cannot carry a layer coordinate")
             if role == "model.output_head" and record["hfr_source"] is None:
                 continue
             expected_source, expected_target, expected_source_shape, expected_target_shape = expected_by_role[role]
@@ -514,6 +523,16 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             raise GGUFTensorRoleCrosswalkRefused("unmapped tensor names must be non-empty text")
         if len(set(hf_names)) != len(hf_names) or len(set(gguf_names)) != len(gguf_names):
             raise GGUFTensorRoleCrosswalkRefused("unmapped tensor inventories must be unique")
+        if set(hf_names) != set(hfr_entries) - mapped_hf:
+            raise GGUFTensorRoleCrosswalkRefused("unmapped HFR inventory does not exactly match unclaimed source tensors")
+        if set(gguf_names) != set(gguf_entries) - mapped_gguf:
+            raise GGUFTensorRoleCrosswalkRefused("unmapped GGUF inventory does not exactly match unclaimed target tensors")
+        if any(type(value) is not bool for value in (
+            self.semantic_model_ground_admitted,
+            self.weight_payload_equivalence_proven,
+            self.dequantization_performed,
+        )):
+            raise GGUFTensorRoleCrosswalkRefused("tensor-role result flags must be booleans")
         object.__setattr__(self, "role_records", records)
         object.__setattr__(self, "unmapped_hf_tensor_names", tuple(sorted(hf_names)))
         object.__setattr__(self, "unmapped_gguf_tensor_names", tuple(sorted(gguf_names)))
