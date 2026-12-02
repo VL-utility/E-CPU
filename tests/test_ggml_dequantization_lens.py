@@ -90,7 +90,7 @@ def test_q4_0_low_and_high_nibbles_decode_in_ggml_element_order():
 def test_q4_0_zero_scale_and_signed_code_offset():
     raw = struct.pack("<e", -0.25) + bytes([0x8F] * 16)
     values = dequantize_ggml_block(2, raw)
-    assert values[:16] == tuple([1.75] * 16)
+    assert values[:16] == tuple([-1.75] * 16)
     assert values[16:] == tuple([0.0] * 16)
 
 
