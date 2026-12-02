@@ -59,7 +59,12 @@ def _sha256_file(path: Path) -> tuple[str, int]:
     """Hash one regular file without following a symlink."""
     if path.is_symlink():
         raise ComputationalBackendError("engine and model paths must not be symlinks")
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
