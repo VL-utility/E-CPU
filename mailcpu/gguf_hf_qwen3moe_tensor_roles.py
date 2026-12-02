@@ -20,6 +20,7 @@ from typing import Any, Mapping
 from .gguf_hf_qwen3moe_crosswalk import Qwen3MoEGGUFHFCrosswalk
 from .gguf_model_ground import GGUFRepresentationGround, GGUFTensorEntry
 from .hf_model_ground import HFModelGround
+from .packed_gguf_weight_ground import PackedGGUFWeightSnapshot
 
 
 SCHEMA = "mailcpu.gguf-hf-qwen3moe-tensor-role-crosswalk.v1"
@@ -197,6 +198,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
     role_records: tuple[Mapping[str, Any], ...]
     unmapped_hf_tensor_names: tuple[str, ...]
     unmapped_gguf_tensor_names: tuple[str, ...]
+    packed_snapshot: PackedGGUFWeightSnapshot | None = None
     semantic_model_ground_admitted: bool = False
     weight_payload_equivalence_proven: bool = False
     dequantization_performed: bool = False
@@ -217,6 +219,16 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             )
         if self.numerical_qualification != "not-performed":
             raise GGUFTensorRoleCrosswalkRefused("tensor-role correspondence cannot claim numerical qualification")
+        packed_manifests: dict[str, Any] = {}
+        if self.packed_snapshot is not None:
+            if not isinstance(self.packed_snapshot, PackedGGUFWeightSnapshot):
+                raise GGUFTensorRoleCrosswalkRefused("packed_snapshot must be a typed MWS-003 snapshot")
+            if (
+                self.packed_snapshot.space.representation_digest != self.configuration_crosswalk.gguf.descriptor_digest
+                or self.packed_snapshot.space.source_content_digest != self.configuration_crosswalk.gguf.source_content_digest
+            ):
+                raise GGUFTensorRoleCrosswalkRefused("packed snapshot does not bind the same GGUF representation/source identity")
+            packed_manifests = dict(self.packed_snapshot.manifests)
         records = tuple(_freeze(dict(record)) for record in self.role_records)
         if not records:
             raise GGUFTensorRoleCrosswalkRefused("tensor-role crosswalk must contain role records")
@@ -262,6 +274,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             if not isinstance(target, Mapping) or set(target) != {
                 "name", "type_id", "type_name", "shape_ggml_order",
                 "encoded_bytes", "file_offset", "layout_status", "alias_of",
+                "packed_object_digest",
             }:
                 raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target record fields are invalid")
             if (
@@ -293,6 +306,11 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 or type(target["file_offset"]) is not int or target["file_offset"] < 0
                 or target["layout_status"] not in ("verified", "exact-alias")
                 or (target["alias_of"] is not None and (type(target["alias_of"]) is not str or not target["alias_of"]))
+                or (target["packed_object_digest"] is not None and (
+                    type(target["packed_object_digest"]) is not str
+                    or len(target["packed_object_digest"]) != 64
+                    or any(ch not in "0123456789abcdef" for ch in target["packed_object_digest"])
+                ))
             ):
                 raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target evidence is malformed")
 
@@ -415,6 +433,13 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 }
                 if actual_target != expected_target_record:
                     raise GGUFTensorRoleCrosswalkRefused("GGUF role record differs from the bound representation Ground")
+                expected_packed_digest = (
+                    packed_manifests[target_name].content_digest
+                    if self.packed_snapshot is not None and target_name in packed_manifests
+                    else None
+                )
+                if target["packed_object_digest"] != expected_packed_digest:
+                    raise GGUFTensorRoleCrosswalkRefused("GGUF role record packed-object digest differs from the bound MWS-003 snapshot")
                 mapped_gguf.add(target_name)
 
         config = hfg.configuration
@@ -545,6 +570,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
         hfg: HFModelGround,
         *,
         configuration_crosswalk: Qwen3MoEGGUFHFCrosswalk | None = None,
+        packed_snapshot: PackedGGUFWeightSnapshot | None = None,
     ) -> "Qwen3MoEGGUFTensorRoleCrosswalk":
         if not isinstance(gguf, GGUFRepresentationGround):
             raise TypeError("gguf must be a GGUFRepresentationGround")
@@ -557,6 +583,17 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             or config_map.hfg.descriptor_digest != hfg.descriptor_digest
         ):
             raise GGUFTensorRoleCrosswalkRefused("configuration crosswalk refers to different Ground identities")
+        if packed_snapshot is not None:
+            if not isinstance(packed_snapshot, PackedGGUFWeightSnapshot):
+                raise TypeError("packed_snapshot must be a PackedGGUFWeightSnapshot")
+            if (
+                packed_snapshot.space.representation_digest != gguf.descriptor_digest
+                or packed_snapshot.space.source_content_digest != gguf.source_content_digest
+            ):
+                raise GGUFTensorRoleCrosswalkRefused("packed snapshot refers to a different GGUF representation/source")
+            packed_manifests = dict(packed_snapshot.manifests)
+        else:
+            packed_manifests = {}
         if hfg.observation_scope != "hfr_header_observed" or not hfg.tensor_inventory:
             raise GGUFTensorRoleCrosswalkRefused(
                 "tensor-role mapping requires HFR header-observed source tensor inventory; config_only is insufficient"
@@ -637,6 +674,10 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                     "file_offset": target.file_offset,
                     "layout_status": target.layout_status,
                     "alias_of": target.alias_of,
+                    "packed_object_digest": (
+                        packed_manifests[gguf_name].content_digest
+                        if gguf_name in packed_manifests else None
+                    ),
                 },
                 "shape_law": transform,
                 "source_slice": list(source_slice) if source_slice is not None else None,
@@ -792,6 +833,10 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                         "file_offset": target.file_offset,
                         "layout_status": target.layout_status,
                         "alias_of": target.alias_of,
+                        "packed_object_digest": (
+                            packed_manifests[target_name].content_digest
+                            if target_name in packed_manifests else None
+                        ),
                     },
                     "shape_law": "for each expert, slice axis 1, concatenate expert slices in ascending ID, then reverse dimensions; preserve each slice's contiguous element order",
                     "source_slice": list(interval),
@@ -821,6 +866,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             role_records=tuple(records),
             unmapped_hf_tensor_names=unmapped_hf,
             unmapped_gguf_tensor_names=unmapped_gguf,
+            packed_snapshot=packed_snapshot,
         )
 
     @property
@@ -838,6 +884,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             "schema": SCHEMA,
             "configuration_crosswalk_identity": self.configuration_crosswalk.identity,
             "gguf_representation_digest": self.configuration_crosswalk.gguf.descriptor_digest,
+            "packed_snapshot_identity": self.packed_snapshot.identity if self.packed_snapshot is not None else None,
             "hfg_descriptor_digest": self.configuration_crosswalk.hfg.descriptor_digest,
             "llama_cpp_sources": {
                 "repository": LLAMA_CPP_REPOSITORY,
@@ -854,6 +901,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 "semantic_model_ground_admitted": False,
                 "hfr_parameter_payloads_verified": False,
                 "gguf_parameter_payloads_compared_to_hfr": False,
+                "packed_snapshot_bound": self.packed_snapshot is not None,
                 "dequantization_performed": False,
                 "tokenizer_semantics_admitted": False,
                 "numerical_qualification": "not-performed",
