@@ -819,6 +819,12 @@ from .gguf_model_ground import (
     GGUFGroundRefused,
     GGUFRepresentationGround,
 )
+from .packed_gguf_weight_ground import (
+    PackedGGUFParameterSpace,
+    PackedGGUFTensorSpace,
+    PackedGGUFWeightSnapshot,
+    PackedWeightGroundRefused,
+)
 from .llm_asm_host import (
     LlmAsmEngineAdapter,
     llm_asm_adapter_digest,
@@ -1884,6 +1890,10 @@ __all__ = [
     "LocalComputationalHost",
     "GGUFGroundRefused",
     "GGUFRepresentationGround",
+    "PackedGGUFParameterSpace",
+    "PackedGGUFTensorSpace",
+    "PackedGGUFWeightSnapshot",
+    "PackedWeightGroundRefused",
     "LlmAsmEngineAdapter",
     "TransitComputationalHost",
     "llm_asm_adapter_digest",
