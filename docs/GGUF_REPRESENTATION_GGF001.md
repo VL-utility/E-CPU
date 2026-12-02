@@ -89,7 +89,7 @@ This must remain separate from E-CPU's existing architecture and weight work:
 
 ## 6. Next refinement steps
 
-1. Define an explicit crosswalk from a GGUF family and selected metadata into an E-CPU semantic Model Ground. Treat it as a partial, evidence-bearing translation, not an architecture-name alias.
+1. The first dense-Qwen3 field crosswalk to a pinned HF Model Ground is available in [HFG-002](GGUF_HF_QWEN3_CROSSWALK_HFG002.md). It compares selected geometry, but does not constitute a semantic operator Ground or cover MoE/Qwen3.5.
 2. Develop independently tested dequantization/reference oracles for the packed qtypes admitted by MWS-003, with explicit numerical tolerances and source-pinned codec revisions.
 3. Prove the relationship between raw GGUF tensor coordinates and the semantic Model Ground's operator roles, including tied/aliased tensors and split-shard placement.
 4. Qualify each backend's architecture, tensor codecs, state geometry and numerical tolerances against independent references.
