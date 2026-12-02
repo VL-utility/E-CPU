@@ -133,7 +133,7 @@ def _decode_q8_0(raw: bytes) -> tuple[float, ...]:
 
 
 def dequantize_ggml_block(type_id: int, raw: bytes) -> tuple[float, ...]:
-    """Decode one Q4_0 or Q8_0 block, returning exactly 32 rounded binary32 values."""
+    """Decode one supported Q4/Q5/Q8 block into exactly 32 rounded binary32 values."""
     if type(type_id) is not int:
         raise GGMLDequantizationRefused("GGML type ID must be an integer")
     decoders = {
