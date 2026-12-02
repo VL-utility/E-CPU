@@ -64,8 +64,7 @@ Choose the resident executable matching the model family (for example, qwen35 fo
 Copy the model into an artifact directory controlled by the E-CPU host. Optionally, create a SourceRef v1 wrapper with the llm.asm source preflight:
 
 ~~~sh
-python 00-engine/tools/source_ref.py /path/to/model.gguf \\
-  --source-id model:qwen3:local > model.source-evidence.json
+python 00-engine/tools/source_ref.py /path/to/model.gguf --source-id model:qwen3:local > model.source-evidence.json
 ~~~
 
 The E-CPU adapter verifies that this SourceRef has the expected schema, its domain-separated digest matches, its scope is complete-object, and its SHA-256/byte length match the admitted model component. This is a content/provenance record, not origin authentication. The evidence can be attached to the composite manifest metadata under source_evidence; E-CPU's composite manifest then binds it along with the artifact files.
@@ -73,13 +72,7 @@ The E-CPU adapter verifies that this SourceRef has the expected schema, its doma
 Run the complete example from an E-CPU checkout:
 
 ~~~sh
-python examples/llm_asm_ground_host.py \\
-  --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 \\
-  --artifact-root /models/admitted-qwen35 \\
-  --model-component model.gguf \\
-  --source-evidence-json /models/model.source-evidence.json \\
-  --prompt '<|im_start|>user\\nExplain the state transition.\\n<|im_end|>\\n<|im_start|>assistant\\n' \\
-  --max-new-tokens 64
+python examples/llm_asm_ground_host.py --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 --artifact-root /models/admitted-qwen35 --model-component model.gguf --source-evidence-json /models/model.source-evidence.json --prompt 'Explain the state transition.' --max-new-tokens 64
 ~~~
 
 The example prints the output, E-CPU receipt, and local elapsed-time observation. It unloads the resident process in a finally block.
