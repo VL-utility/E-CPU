@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from .gguf_model_ground import GGUFRepresentationGround
@@ -19,12 +20,12 @@ from .hf_model_ground import HFModelGround
 SCHEMA = "mailcpu.gguf-hf-qwen3moe-crosswalk.v1"
 LLAMA_CPP_REPOSITORY = "ggml-org/llama.cpp"
 LLAMA_CPP_REVISION = "ee4671584cbb7da8a281e7ee846c61083fb63f58"
-LLAMA_CPP_SOURCE_BLOBS = {
+LLAMA_CPP_SOURCE_BLOBS = MappingProxyType({
     "conversion/base.py": "025dc479085dd8c55a8a6c0647eb5fd2231122d3",
     "conversion/qwen.py": "02e4cb3edc4a040031ad4c339bcb83d8f003700d",
     "gguf-py/gguf/constants.py": "d2b4c86b28152347ab4695e16d15a48a8c97e562",
     "src/llama-arch.cpp": "7ce297e19a85b2b48c5004ccf92b582a3d8f376e",
-}
+})
 
 # GGUF metadata key -> HFG configuration key, comparison mode.
 _INTEGER_BINDINGS = (
@@ -97,9 +98,93 @@ class Qwen3MoEGGUFHFCrosswalk:
             raise GGUFSemanticCrosswalkRefused("configuration crosswalk cannot self-promote semantic admissions")
         if self.numerical_qualification != "not-performed":
             raise GGUFSemanticCrosswalkRefused("configuration crosswalk cannot claim numerical qualification")
-        records = tuple(dict(record) for record in self.correspondences)
+        if (
+            type(self.vocabulary_count) is not int
+            or self.vocabulary_count <= 0
+        ):
+            raise GGUFSemanticCrosswalkRefused("vocabulary_count must be a positive integer")
+        if isinstance(self.correspondences, (str, bytes)) or not isinstance(
+            self.correspondences, (tuple, list)
+        ):
+            raise GGUFSemanticCrosswalkRefused("correspondences must be a finite sequence of records")
+
+        records: list[Mapping[str, Any]] = []
+        seen_keys: set[str] = set()
+        for raw in self.correspondences:
+            if not isinstance(raw, Mapping):
+                raise GGUFSemanticCrosswalkRefused("every correspondence must be a mapping")
+            record = dict(raw)
+            required = {
+                "gguf_key", "hfg_configuration_key", "observed_value",
+                "expected_value", "comparison", "status",
+            }
+            comparison = record.get("comparison")
+            if comparison == "bounded-float":
+                required |= {"absolute_difference", "absolute_tolerance"}
+            elif comparison == "exact-array-count":
+                required |= {"token_bytes_decoded"}
+            if set(record) != required:
+                raise GGUFSemanticCrosswalkRefused("correspondence fields differ from its comparison schema")
+            gguf_key = record.get("gguf_key")
+            config_key = record.get("hfg_configuration_key")
+            if (
+                type(gguf_key) is not str or not gguf_key
+                or type(config_key) is not str or not config_key
+                or gguf_key in seen_keys
+            ):
+                raise GGUFSemanticCrosswalkRefused("correspondence keys must be unique non-empty text")
+            seen_keys.add(gguf_key)
+            if record.get("status") != "matched":
+                raise GGUFSemanticCrosswalkRefused("configuration crosswalk accepts only matched correspondence records")
+            if comparison in {"exact-integer", "exact-text", "exact-boolean", "exact-array-count"}:
+                if record["observed_value"] != record["expected_value"]:
+                    raise GGUFSemanticCrosswalkRefused("exact correspondence values disagree")
+                if comparison == "exact-integer" and (
+                    type(record["observed_value"]) is not int
+                ):
+                    raise GGUFSemanticCrosswalkRefused("exact-integer correspondence is not integer-typed")
+                if comparison == "exact-text" and (
+                    type(record["observed_value"]) is not str
+                ):
+                    raise GGUFSemanticCrosswalkRefused("exact-text correspondence is not text-typed")
+                if comparison == "exact-boolean" and (
+                    type(record["observed_value"]) is not bool
+                ):
+                    raise GGUFSemanticCrosswalkRefused("exact-boolean correspondence is not boolean-typed")
+                if comparison == "exact-array-count" and (
+                    type(record["observed_value"]) is not int
+                    or record["token_bytes_decoded"] is not False
+                ):
+                    raise GGUFSemanticCrosswalkRefused("token array correspondence must remain count-only")
+            elif comparison == "bounded-float":
+                observed_value = record["observed_value"]
+                expected_value = record["expected_value"]
+                difference = record["absolute_difference"]
+                tolerance = record["absolute_tolerance"]
+                if any(
+                    type(value) not in (int, float)
+                    or isinstance(value, bool)
+                    or not math.isfinite(float(value))
+                    for value in (observed_value, expected_value, difference, tolerance)
+                ):
+                    raise GGUFSemanticCrosswalkRefused("bounded-float correspondence contains non-finite values")
+                if difference < 0 or tolerance < 0 or difference > tolerance:
+                    raise GGUFSemanticCrosswalkRefused("bounded-float correspondence exceeds its stated tolerance")
+                if abs(float(observed_value) - float(expected_value)) != float(difference):
+                    raise GGUFSemanticCrosswalkRefused("bounded-float absolute difference is inconsistent")
+            else:
+                raise GGUFSemanticCrosswalkRefused("unknown correspondence comparison law")
+            records.append(MappingProxyType(record))
+
         if not records:
             raise GGUFSemanticCrosswalkRefused("crosswalk must contain observed correspondences")
+        if not any(
+            record.get("gguf_key") == "tokenizer.ggml.tokens"
+            and record.get("hfg_configuration_key") == "vocab_size"
+            and record.get("observed_value") == self.vocabulary_count
+            for record in records
+        ):
+            raise GGUFSemanticCrosswalkRefused("vocabulary_count lacks a matched tokenizer correspondence")
         object.__setattr__(self, "correspondences", tuple(records))
         _canonical(self.to_dict())
 
@@ -291,7 +376,7 @@ class Qwen3MoEGGUFHFCrosswalk:
             "crosswalk_sources": {
                 "repository": LLAMA_CPP_REPOSITORY,
                 "revision": LLAMA_CPP_REVISION,
-                "source_blobs": LLAMA_CPP_SOURCE_BLOBS,
+                "source_blobs": dict(LLAMA_CPP_SOURCE_BLOBS),
             },
             "correspondences": [dict(record) for record in self.correspondences],
             "unresolved_semantics": [
