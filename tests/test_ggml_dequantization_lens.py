@@ -94,6 +94,27 @@ def test_q4_0_zero_scale_and_signed_code_offset():
     assert values[16:] == tuple([0.0] * 16)
 
 
+def test_q4_1_unsigned_nibbles_apply_scale_and_minimum():
+    raw = struct.pack("<ee", 0.5, -1.0) + bytes([0x10] * 16)
+    values = dequantize_ggml_block(3, raw)
+    assert values[:16] == tuple([-1.0] * 16)
+    assert values[16:] == tuple([-0.5] * 16)
+
+
+def test_q5_0_high_bit_plane_is_applied_to_both_nibble_halves():
+    raw = struct.pack("<eI", 0.5, 0xFFFFFFFF) + bytes([0x10] * 16)
+    values = dequantize_ggml_block(6, raw)
+    assert values[:16] == tuple([0.0] * 16)
+    assert values[16:] == tuple([0.5] * 16)
+
+
+def test_q5_1_high_bit_plane_scale_and_minimum_are_applied():
+    raw = struct.pack("<eeI", 0.5, -2.0, 0xFFFFFFFF) + bytes([0x10] * 16)
+    values = dequantize_ggml_block(7, raw)
+    assert values[:16] == tuple([6.0] * 16)
+    assert values[16:] == tuple([6.5] * 16)
+
+
 def test_q8_0_signed_integer_codes_decode_to_binary32():
     quant = [-128, -127, -1, 0, 1, 127] * 5 + [-64, 64]
     assert len(quant) == 32
@@ -107,6 +128,12 @@ def test_q4_0_and_q8_0_codec_lens_reject_unknown_type_or_wrong_extent():
         dequantize_ggml_block(12, bytes(144))
     with pytest.raises(GGMLDequantizationRefused, match="exactly 18 bytes"):
         dequantize_ggml_block(2, bytes(17))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 20 bytes"):
+        dequantize_ggml_block(3, bytes(19))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 22 bytes"):
+        dequantize_ggml_block(6, bytes(21))
+    with pytest.raises(GGMLDequantizationRefused, match="exactly 24 bytes"):
+        dequantize_ggml_block(7, bytes(23))
     with pytest.raises(GGMLDequantizationRefused, match="exactly 34 bytes"):
         dequantize_ggml_block(8, bytes(33))
 
@@ -124,6 +151,9 @@ def test_nonfinite_half_scale_is_refused():
     "type_id,raw,expected",
     [
         (2, struct.pack("<e", 0.5) + bytes([0x10] * 16), [-4.0] * 16 + [-3.5] * 16),
+        (3, struct.pack("<ee", 0.5, -1.0) + bytes([0x10] * 16), [-1.0] * 16 + [-0.5] * 16),
+        (6, struct.pack("<eI", 0.5, 0xFFFFFFFF) + bytes([0x10] * 16), [0.0] * 16 + [0.5] * 16),
+        (7, struct.pack("<eeI", 0.5, -2.0, 0xFFFFFFFF) + bytes([0x10] * 16), [6.0] * 16 + [6.5] * 16),
         (8, struct.pack("<e32b", 0.25, *([2] * 32)), [0.5] * 32),
     ],
 )
