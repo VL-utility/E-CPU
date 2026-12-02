@@ -26,6 +26,9 @@ GGML_TYPE_SOURCE_PATH = "include/ggml.h"
 
 CODECS = {
     2: {"name": "Q4_0", "block_elements": 32, "block_bytes": 18, "decoder": "q4_0-f16-scale-low-high-nibbles-v1"},
+    3: {"name": "Q4_1", "block_elements": 32, "block_bytes": 20, "decoder": "q4_1-f16-scale-min-low-high-nibbles-v1"},
+    6: {"name": "Q5_0", "block_elements": 32, "block_bytes": 22, "decoder": "q5_0-f16-scale-qh-u32-low-high-nibbles-v1"},
+    7: {"name": "Q5_1", "block_elements": 32, "block_bytes": 24, "decoder": "q5_1-f16-scale-min-qh-u32-low-high-nibbles-v1"},
     8: {"name": "Q8_0", "block_elements": 32, "block_bytes": 34, "decoder": "q8_0-f16-scale-signed-i8-v1"},
 }
 
@@ -71,6 +74,54 @@ def _decode_q4_0(raw: bytes) -> tuple[float, ...]:
     return tuple(low + high)
 
 
+def _decode_q4_1(raw: bytes) -> tuple[float, ...]:
+    if type(raw) is not bytes or len(raw) != 20:
+        raise GGMLDequantizationRefused("Q4_1 requires exactly 20 bytes per block")
+    scale, minimum = struct.unpack_from("<ee", raw, 0)
+    if not math.isfinite(scale) or not math.isfinite(minimum):
+        raise GGMLDequantizationRefused("Q4_1 half scale and minimum must be finite")
+    quant = raw[4:]
+    low = [_f32(scale * (byte & 0x0F) + minimum) for byte in quant]
+    high = [_f32(scale * (byte >> 4) + minimum) for byte in quant]
+    return tuple(low + high)
+
+
+def _decode_q5_0(raw: bytes) -> tuple[float, ...]:
+    if type(raw) is not bytes or len(raw) != 22:
+        raise GGMLDequantizationRefused("Q5_0 requires exactly 22 bytes per block")
+    scale = struct.unpack_from("<e", raw, 0)[0]
+    high_bits = struct.unpack_from("<I", raw, 2)[0]
+    if not math.isfinite(scale):
+        raise GGMLDequantizationRefused("Q5_0 half scale must be finite")
+    quant = raw[6:]
+    low: list[float] = []
+    high: list[float] = []
+    for index, byte in enumerate(quant):
+        q0 = (byte & 0x0F) | (((high_bits >> index) & 1) << 4)
+        q1 = (byte >> 4) | (((high_bits >> (index + 16)) & 1) << 4)
+        low.append(_f32(scale * (q0 - 16)))
+        high.append(_f32(scale * (q1 - 16)))
+    return tuple(low + high)
+
+
+def _decode_q5_1(raw: bytes) -> tuple[float, ...]:
+    if type(raw) is not bytes or len(raw) != 24:
+        raise GGMLDequantizationRefused("Q5_1 requires exactly 24 bytes per block")
+    scale, minimum = struct.unpack_from("<ee", raw, 0)
+    high_bits = struct.unpack_from("<I", raw, 4)[0]
+    if not math.isfinite(scale) or not math.isfinite(minimum):
+        raise GGMLDequantizationRefused("Q5_1 half scale and minimum must be finite")
+    quant = raw[8:]
+    low: list[float] = []
+    high: list[float] = []
+    for index, byte in enumerate(quant):
+        q0 = (byte & 0x0F) | (((high_bits >> index) & 1) << 4)
+        q1 = (byte >> 4) | (((high_bits >> (index + 16)) & 1) << 4)
+        low.append(_f32(scale * q0 + minimum))
+        high.append(_f32(scale * q1 + minimum))
+    return tuple(low + high)
+
+
 def _decode_q8_0(raw: bytes) -> tuple[float, ...]:
     if type(raw) is not bytes or len(raw) != 34:
         raise GGMLDequantizationRefused("Q8_0 requires exactly 34 bytes per block")
@@ -85,13 +136,19 @@ def dequantize_ggml_block(type_id: int, raw: bytes) -> tuple[float, ...]:
     """Decode one Q4_0 or Q8_0 block, returning exactly 32 rounded binary32 values."""
     if type(type_id) is not int:
         raise GGMLDequantizationRefused("GGML type ID must be an integer")
-    if type_id == 2:
-        return _decode_q4_0(raw)
-    if type_id == 8:
-        return _decode_q8_0(raw)
-    raise GGMLDequantizationRefused(
-        f"GGML type {type_id} is not admitted by this Q4_0/Q8_0 lens"
-    )
+    decoders = {
+        2: _decode_q4_0,
+        3: _decode_q4_1,
+        6: _decode_q5_0,
+        7: _decode_q5_1,
+        8: _decode_q8_0,
+    }
+    decoder = decoders.get(type_id)
+    if decoder is None:
+        raise GGMLDequantizationRefused(
+            f"GGML type {type_id} is not admitted by this Q4/Q5/Q8 lens"
+        )
+    return decoder(raw)
 
 
 @dataclass(frozen=True, slots=True)
