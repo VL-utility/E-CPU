@@ -819,6 +819,10 @@ from .gguf_model_ground import (
     GGUFGroundRefused,
     GGUFRepresentationGround,
 )
+from .gguf_hf_qwen3moe_crosswalk import (
+    GGUFSemanticCrosswalkRefused,
+    Qwen3MoEGGUFHFCrosswalk,
+)
 from .packed_gguf_weight_ground import (
     PackedGGUFParameterSpace,
     PackedGGUFTensorSpace,
@@ -1890,6 +1894,8 @@ __all__ = [
     "LocalComputationalHost",
     "GGUFGroundRefused",
     "GGUFRepresentationGround",
+    "GGUFSemanticCrosswalkRefused",
+    "Qwen3MoEGGUFHFCrosswalk",
     "PackedGGUFParameterSpace",
     "PackedGGUFTensorSpace",
     "PackedGGUFWeightSnapshot",
