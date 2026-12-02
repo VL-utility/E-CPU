@@ -17,10 +17,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from .gguf_hf_qwen3moe_crosswalk import (
-    GGUFSemanticCrosswalkRefused,
-    Qwen3MoEGGUFHFCrosswalk,
-)
+from .gguf_hf_qwen3moe_crosswalk import Qwen3MoEGGUFHFCrosswalk
 from .gguf_model_ground import GGUFRepresentationGround, GGUFTensorEntry
 from .hf_model_ground import HFModelGround
 
@@ -40,11 +37,11 @@ LLAMA_CPP_SOURCE_BLOBS = MappingProxyType({
 
 # The native Qwen3-MoE loader requests these canonical GGUF names and shapes.
 # They are intentionally not inferred from arbitrary suffixes.
-_GLOBAL_GGUF_NAMES = {
+_GLOBAL_GGUF_NAMES = MappingProxyType({
     "token_embedding": "token_embd.weight",
     "final_norm": "output_norm.weight",
     "output_head": "output.weight",
-}
+})
 _LAYER_GGUF_SUFFIXES = MappingProxyType({
     "attention_norm": "attn_norm.weight",
     "query": "attn_q.weight",
@@ -160,9 +157,27 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
         roles = [record.get("role") for record in records]
         if any(type(role) is not str or not role for role in roles) or len(set(roles)) != len(roles):
             raise GGUFTensorRoleCrosswalkRefused("tensor role names must be unique non-empty text")
+        for record in records:
+            required = {"role", "layer", "hfr_source", "gguf_target", "shape_law", "source_slice", "payload_value_equality"}
+            if set(record) != required or record["payload_value_equality"] not in {
+                "not-compared",
+                "tied-by-HF-configuration-claim-not-byte-verified",
+            }:
+                raise GGUFTensorRoleCrosswalkRefused("tensor-role record fields or evidence grade are invalid")
+            if type(record["shape_law"]) is not str or not record["shape_law"]:
+                raise GGUFTensorRoleCrosswalkRefused("tensor-role shape law must be non-empty text")
+        hf_names = tuple(self.unmapped_hf_tensor_names)
+        gguf_names = tuple(self.unmapped_gguf_tensor_names)
+        if (
+            any(type(name) is not str or not name for name in hf_names)
+            or any(type(name) is not str or not name for name in gguf_names)
+        ):
+            raise GGUFTensorRoleCrosswalkRefused("unmapped tensor names must be non-empty text")
+        if len(set(hf_names)) != len(hf_names) or len(set(gguf_names)) != len(gguf_names):
+            raise GGUFTensorRoleCrosswalkRefused("unmapped tensor inventories must be unique")
         object.__setattr__(self, "role_records", records)
-        object.__setattr__(self, "unmapped_hf_tensor_names", tuple(sorted(set(self.unmapped_hf_tensor_names))))
-        object.__setattr__(self, "unmapped_gguf_tensor_names", tuple(sorted(set(self.unmapped_gguf_tensor_names))))
+        object.__setattr__(self, "unmapped_hf_tensor_names", tuple(sorted(hf_names)))
+        object.__setattr__(self, "unmapped_gguf_tensor_names", tuple(sorted(gguf_names)))
         _canonical(self.to_dict())
 
     @classmethod
@@ -380,6 +395,10 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 )
             expected_gate_up = (experts, 2 * expert_ffn, hidden)
             _shape(gate_up["shape"], expected_gate_up, f"HFR {gate_up_source}")
+            source_elements = experts * 2 * expert_ffn * hidden
+            if type(gate_up["data_bytes"]) is not int or gate_up["data_bytes"] <= 0 or gate_up["data_bytes"] % source_elements:
+                raise GGUFTensorRoleCrosswalkRefused("aggregated gate_up_proj byte length does not divide its declared shape")
+            source_element_bytes = gate_up["data_bytes"] // source_elements
             for which, target_suffix, interval in (
                 ("gate", "ffn_gate_exps.weight", (0, expert_ffn)),
                 ("up", "ffn_up_exps.weight", (expert_ffn, 2 * expert_ffn)),
@@ -387,6 +406,23 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 target_name = f"{target_prefix}.{target_suffix}"
                 target = _gguf_target(target_name, gguf_map)
                 _shape(target.dimensions, (hidden, expert_ffn, experts), f"GGUF {target_name}")
+                source_segments = []
+                for expert_index in range(experts):
+                    element_offset = (expert_index * (2 * expert_ffn) + interval[0]) * hidden
+                    byte_offset = element_offset * source_element_bytes
+                    byte_length = expert_ffn * hidden * source_element_bytes
+                    source_segments.append({
+                        "expert_index": expert_index,
+                        "offset_within_hfr_tensor": byte_offset,
+                        "shard_data_offset": gate_up["data_offset"] + byte_offset,
+                        "byte_length": byte_length,
+                        "logical_coordinates": {
+                            "expert": expert_index,
+                            "axis_1_start": interval[0],
+                            "axis_1_end_exclusive": interval[1],
+                            "hidden_axis": [0, hidden],
+                        },
+                    })
                 records.append({
                     "role": f"layer.{layer}.expert_{which}",
                     "layer": layer,
@@ -412,6 +448,8 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                     },
                     "shape_law": "split HF axis 1 then reverse dimensions; preserve each slice's contiguous element order",
                     "source_slice": list(interval),
+                    "source_segments": source_segments,
+                    "source_segment_order": "ascending-expert-index",
                     "payload_value_equality": "not-compared",
                 })
                 used_gguf.add(target_name)
