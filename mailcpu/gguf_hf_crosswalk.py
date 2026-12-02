@@ -62,6 +62,22 @@ def _canonical(value: Any) -> bytes:
         raise GGUFHFCrosswalkRefused("Qwen3 crosswalk is not canonical finite JSON") from exc
 
 
+def _freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def _sha256(value: Any, label: str) -> str:
     if (
         type(value) is not str
@@ -111,7 +127,6 @@ class Qwen3GGUFHFCrosswalk:
             raise GGUFHFCrosswalkRefused("crosswalk identity does not match its evidence")
         if self.evidence.get("schema") != SCHEMA or self.evidence.get("outcome") != "GEOMETRY_MATCHED":
             raise GGUFHFCrosswalkRefused("dense-Qwen3 crosswalk must have GEOMETRY_MATCHED evidence")
-        from .gguf_hf_qwen3moe_tensor_roles import _freeze
         object.__setattr__(self, "evidence", _freeze(dict(self.evidence)))
 
     @property
@@ -119,7 +134,6 @@ class Qwen3GGUFHFCrosswalk:
         return str(self.evidence["outcome"])
 
     def to_dict(self) -> dict[str, Any]:
-        from .gguf_hf_qwen3moe_tensor_roles import _plain
         return {**_plain(self.evidence), "identity": self.identity}
 
 
