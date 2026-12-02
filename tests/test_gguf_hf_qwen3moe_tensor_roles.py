@@ -388,18 +388,18 @@ def test_expert_split_segment_offsets_are_rechecked_when_descriptor_is_construct
 def test_aggregated_expert_source_shape_must_match_converter_split_contract(tmp_path):
     config = _config()
     hfg = _make_hfg(config)
-    inventory = tuple(
-        (
-            name,
-            dtype,
-            (shape[0], shape[1] + 1, shape[2]) if name == "model.layers.0.mlp.experts.gate_up_proj.weight" else shape,
-            size + (shape[0] * shape[2] * 4 if name == "model.layers.0.mlp.experts.gate_up_proj.weight" else 0),
-            shard,
-            offset,
-            header_sha,
-        )
-        for name, dtype, shape, size, shard, offset, header_sha in hfg.tensor_inventory
-    )
+    inventory = []
+    gate_up_name = "model.layers.0.mlp.experts.gate_up_proj.weight"
+    original_gate_up = next(item for item in hfg.tensor_inventory if item[0] == gate_up_name)
+    growth = original_gate_up[2][0] * original_gate_up[2][2] * 4
+    for name, dtype, shape, size, shard, offset, header_sha in hfg.tensor_inventory:
+        if name == gate_up_name:
+            inventory.append((name, dtype, (shape[0], shape[1] + 1, shape[2]), size + growth, shard, offset, header_sha))
+        elif offset > original_gate_up[5]:
+            inventory.append((name, dtype, shape, size, shard, offset + growth, header_sha))
+        else:
+            inventory.append((name, dtype, shape, size, shard, offset, header_sha))
+    inventory = tuple(inventory)
     hfg = HFModelGround(
         hfg.repository, hfg.revision, config,
         tensor_inventory=inventory,
