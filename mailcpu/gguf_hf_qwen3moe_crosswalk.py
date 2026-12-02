@@ -235,6 +235,14 @@ class Qwen3MoEGGUFHFCrosswalk:
         )
 
     @property
+    def packed_parameter_space_digest(self) -> str | None:
+        """Return MWS-003's packed coordinate identity when every tensor codec is known."""
+        if not self.gguf.is_single_file_model or not self.gguf.tensor_layout_complete:
+            return None
+        from .packed_gguf_weight_ground import PackedGGUFParameterSpace
+        return PackedGGUFParameterSpace.from_representation(self.gguf).digest
+
+    @property
     def identity(self) -> str:
         return hashlib.sha256(
             SCHEMA.encode("utf-8") + b"\x00" + _canonical(self.to_dict())
@@ -250,9 +258,8 @@ class Qwen3MoEGGUFHFCrosswalk:
                 "version": self.gguf.gguf_version,
                 "tensor_count": len(self.gguf.tensors),
                 "tensor_layout_complete": self.gguf.tensor_layout_complete,
-                "packed_parameter_space_ready": (
-                    self.gguf.is_single_file_model and self.gguf.tensor_layout_complete
-                ),
+                "packed_parameter_space_ready": self.packed_parameter_space_digest is not None,
+                "packed_parameter_space_digest": self.packed_parameter_space_digest,
             },
             "hfg": {
                 "descriptor_digest": self.hfg.descriptor_digest,
