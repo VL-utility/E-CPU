@@ -15,8 +15,10 @@ from pathlib import Path
 import stat
 from typing import Any, BinaryIO, Mapping, Sequence
 
+from .computational_objects import ComputationalObjectManifest
 from .gguf_model_ground import (
-    GGUFGroundRefused,
+    CODEC_REGISTRY_SCHEMA,
+    GGML_TYPES,
     GGUFRepresentationGround,
     GGUFTensorEntry,
     file_stat_signature,
@@ -41,15 +43,6 @@ def _digest(value: Any, label: str) -> str:
     ):
         raise PackedWeightGroundRefused(f"{label} must be lowercase SHA-256 hex")
     return value
-
-
-def _checked_product(values: Sequence[int], label: str) -> int:
-    result = 1
-    for value in values:
-        if type(value) is not int or value < 0 or (value and result > MAX_U64 // value):
-            raise PackedWeightGroundRefused(f"{label} exceeds the u64 range")
-        result *= value
-    return result
 
 
 def _canonical_bytes(value: Any) -> bytes:
@@ -94,8 +87,16 @@ class PackedGGUFTensorSpace:
             raise PackedWeightGroundRefused("packed tensor dimensions are invalid")
         if type(self.type_id) is not int or self.type_id < 0:
             raise PackedWeightGroundRefused("GGML type ID is invalid")
-        if type(self.type_name) is not str or not self.type_name:
-            raise PackedWeightGroundRefused("GGML type name is invalid")
+        expected_name, expected_block_elements, expected_block_bytes = GGML_TYPES.get(
+            self.type_id, (f"UNKNOWN_{self.type_id}", None, None)
+        )
+        if (
+            expected_block_elements is None
+            or self.type_name != expected_name
+            or self.block_elements != expected_block_elements
+            or self.block_bytes != expected_block_bytes
+        ):
+            raise PackedWeightGroundRefused("packed tensor codec differs from the pinned GGML registry")
         for name, value in (
             ("block_elements", self.block_elements),
             ("block_bytes", self.block_bytes),
@@ -203,10 +204,10 @@ class PackedGGUFParameterSpace:
     def __post_init__(self) -> None:
         _digest(self.representation_digest, "representation digest")
         _digest(self.source_content_digest, "source content digest")
-        if self.gguf_version not in (2, 3):
+        if type(self.gguf_version) is not int or self.gguf_version not in (2, 3):
             raise PackedWeightGroundRefused("only GGUF v2/v3 parameter spaces are admitted")
-        if type(self.codec_registry_schema) is not str or not self.codec_registry_schema:
-            raise PackedWeightGroundRefused("codec registry schema is invalid")
+        if self.codec_registry_schema != CODEC_REGISTRY_SCHEMA:
+            raise PackedWeightGroundRefused("codec registry schema differs from the pinned GGUF Ground")
         tensors = tuple(self.tensors)
         if not tensors or any(not isinstance(t, PackedGGUFTensorSpace) for t in tensors):
             raise PackedWeightGroundRefused("parameter space requires typed packed tensors")
@@ -279,10 +280,12 @@ class PackedGGUFWeightSnapshot:
         for (name, manifest), tensor in zip(pairs, self.space.tensors):
             if name != tensor.name:
                 raise PackedWeightGroundRefused("packed snapshot tensor order differs from parameter space")
-            if getattr(manifest, "size_bytes", None) != tensor.encoded_bytes:
-                raise PackedWeightGroundRefused("packed tensor object size differs from the GGUF extent")
-            _digest(getattr(manifest, "content_digest", None), "packed tensor object content digest")
-            _digest(getattr(manifest, "manifest_digest", None), "packed tensor object manifest digest")
+            if not isinstance(manifest, ComputationalObjectManifest):
+                raise PackedWeightGroundRefused("packed snapshot requires typed E-CPU ComputationalObjectManifest objects")
+            if manifest.media_type != "application/octet-stream" or manifest.size_bytes != tensor.encoded_bytes:
+                raise PackedWeightGroundRefused("packed tensor object type/size differs from the GGUF extent")
+            _digest(manifest.content_digest, "packed tensor object content digest")
+            _digest(manifest.manifest_digest, "packed tensor object manifest digest")
         object.__setattr__(self, "manifests", pairs)
 
     @classmethod
@@ -299,6 +302,10 @@ class PackedGGUFWeightSnapshot:
         source = Path(path)
         if source.is_symlink():
             raise PackedWeightGroundRefused("GGUF source path must not be a symlink")
+        try:
+            source = source.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise PackedWeightGroundRefused("GGUF source path cannot be resolved") from exc
         flags = (
             os.O_RDONLY
             | getattr(os, "O_CLOEXEC", 0)
