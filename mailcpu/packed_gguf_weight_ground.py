@@ -79,7 +79,9 @@ class PackedGGUFTensorSpace:
         if type(self.name) is not str or not self.name or "\x00" in self.name:
             raise PackedWeightGroundRefused("tensor name must be non-empty text")
         dimensions = tuple(self.dimensions_ggml_order)
-        if not 1 <= len(dimensions) <= 4 or any(type(d) is not int or d <= 0 for d in dimensions):
+        if not 1 <= len(dimensions) <= 4 or any(
+            type(d) is not int or not 1 <= d <= (1 << 63) - 1 for d in dimensions
+        ):
             raise PackedWeightGroundRefused("packed tensor dimensions are invalid")
         if type(self.type_id) is not int or self.type_id < 0:
             raise PackedWeightGroundRefused("GGML type ID is invalid")
@@ -211,6 +213,23 @@ class PackedGGUFParameterSpace:
             raise PackedWeightGroundRefused("packed tensor names must be unique")
         if tuple(sorted(tensors, key=lambda t: t.name)) != tensors:
             raise PackedWeightGroundRefused("packed tensors must be sorted by name")
+        by_name = {tensor.name: tensor for tensor in tensors}
+        for tensor in tensors:
+            if tensor.alias_of is None:
+                continue
+            target = by_name.get(tensor.alias_of)
+            if target is None or target.name == tensor.name:
+                raise PackedWeightGroundRefused("packed alias target is absent or self-referential")
+            if (
+                target.alias_of is not None
+                or target.tensor_file_offset != tensor.tensor_file_offset
+                or target.encoded_bytes != tensor.encoded_bytes
+                or target.type_id != tensor.type_id
+                or target.dimensions_ggml_order != tensor.dimensions_ggml_order
+                or target.block_elements != tensor.block_elements
+                or target.block_bytes != tensor.block_bytes
+            ):
+                raise PackedWeightGroundRefused("packed alias does not reference the identical original tensor span")
         object.__setattr__(self, "tensors", tensors)
 
     @classmethod
