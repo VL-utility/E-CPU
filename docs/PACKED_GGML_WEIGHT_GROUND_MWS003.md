@@ -120,8 +120,9 @@ The fixtures are synthetic. They qualify the storage/coordinate contract only; t
 
 1. Define a pinned, independently tested dequantization contract for the supported GGML qtypes, with canonical code/scale vectors and bit-exact or tolerance-scoped reference decoders.
 2. [GGUF-HFG-001](GGUF_HF_QWEN3MOE_CROSSWALK_001.md) now provides a source-pinned Qwen3-MoE configuration correspondence; it does not yet admit a semantic Model Ground.
-3. Bind tensor names and packed parameters to operator roles (embedding, Q/K/V, norms, router, expert matrices, recurrent state) with a family-specific manifest and independent checks.
-4. Admit Qwen3/Qwen3-MoE tensor roles first, then Qwen3.5's hybrid attention/DeltaNet state and MoE topology as a separate Ground revision.
-5. Only after operator/state contracts are established, qualify a real llm.asm executable/device against those parameter spaces and the declared observer intention.
+3. [GGUF-HFG-002](GGUF_HF_QWEN3MOE_TENSOR_ROLES_001.md) now binds the Qwen3-MoE HFR/GGUF tensor names and shapes to pinned loader roles, including the aggregate expert gate/up split plan. It does not compare parameter payload values.
+4. Connect every mapped role to MWS-003 exact packed tensor snapshot objects, then add codec-specific dequantization and independent reference checks.
+5. Admit Qwen3/Qwen3-MoE operator numerics first, then Qwen3.5's hybrid attention/DeltaNet state and MoE topology as a separate Ground revision.
+6. Only after operator/state contracts are established, qualify a real llm.asm executable/device against those parameter spaces and the declared observer intention.
 
 The implemented milestone makes a quantized model's original parameter bytes addressable inside E-CPU without converting their meaning prematurely. That is a necessary substrate for description-native operation, not yet the operation itself.
