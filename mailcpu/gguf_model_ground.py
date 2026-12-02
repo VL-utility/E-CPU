@@ -232,6 +232,9 @@ _QWEN3_MOE_FLOAT_KEYS = {
 _QWEN3_MOE_STRING_KEYS = {
     "qwen3moe.hidden_activation",
 }
+_QWEN3_MOE_BOOL_KEYS = {
+    "qwen3moe.expert_weights_norm",
+}
 _SELECTED_STRING_KEYS = {
     "general.architecture", "general.name", "general.basename",
     *_QWEN3_MOE_STRING_KEYS,
@@ -241,6 +244,7 @@ _SELECTED_INTEGER_KEYS = {
     "general.quantization_version", *_QWEN3_MOE_INTEGER_KEYS,
 }
 _SELECTED_FLOAT_KEYS = _QWEN3_MOE_FLOAT_KEYS
+_SELECTED_BOOL_KEYS = _QWEN3_MOE_BOOL_KEYS
 _SELECTED_ARRAY_KEYS = {
     "tokenizer.ggml.tokens", "tokenizer.ggml.merges", "tokenizer.ggml.token_type",
     "tokenizer.ggml.scores", "tokenizer.ggml.added_tokens",
@@ -741,6 +745,18 @@ def _read_selected_integer(cursor: _Cursor, value_start: int, value_type: int, l
     return struct.unpack(cursor.byte_order + _SCALAR_FORMATS[value_type], raw)[0]
 
 
+def _read_selected_bool(cursor: _Cursor, value_start: int, value_type: int, label: str) -> bool:
+    if value_type != 7:
+        raise GGUFGroundRefused(f"{label} must use GGUF BOOL metadata")
+    current = cursor.position
+    cursor.position = value_start
+    raw = cursor.read(1, label)
+    cursor.position = current
+    if raw[0] not in (0, 1):
+        raise GGUFGroundRefused(f"{label} must be exactly 0 or 1")
+    return bool(raw[0])
+
+
 def _read_selected_float(cursor: _Cursor, value_start: int, value_type: int, label: str) -> float:
     if value_type not in {6, 12}:
         raise GGUFGroundRefused(f"{label} must use GGUF FLOAT32 or FLOAT64 metadata")
@@ -817,6 +833,8 @@ def _parse_gguf_stream(
             selected[key] = _read_selected_integer(cursor, value_offset, value_type, key)
         elif key in _SELECTED_FLOAT_KEYS:
             selected[key] = _read_selected_float(cursor, value_offset, value_type, key)
+        elif key in _SELECTED_BOOL_KEYS:
+            selected[key] = _read_selected_bool(cursor, value_offset, value_type, key)
         elif key in _SELECTED_ARRAY_KEYS:
             if value_type != 9:
                 raise GGUFGroundRefused(f"{key} must be encoded as a GGUF ARRAY")
