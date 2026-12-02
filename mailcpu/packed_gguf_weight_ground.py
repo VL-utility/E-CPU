@@ -52,10 +52,10 @@ def _checked_product(values: Sequence[int], label: str) -> int:
     return result
 
 
-def _canonical_hash(value: Any) -> str:
+def _canonical_bytes(value: Any) -> bytes:
     import json
     try:
-        data = json.dumps(
+        return json.dumps(
             value,
             sort_keys=True,
             separators=(",", ":"),
@@ -64,7 +64,10 @@ def _canonical_hash(value: Any) -> str:
         ).encode("utf-8")
     except (TypeError, ValueError, UnicodeError) as exc:
         raise PackedWeightGroundRefused("packed Ground is not canonical JSON") from exc
-    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical_hash(value: Any) -> str:
+    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +239,7 @@ class PackedGGUFParameterSpace:
     @property
     def digest(self) -> str:
         return hashlib.sha256(
-            SPACE_SCHEMA.encode("utf-8") + b"\x00" + _canonical_hash(self.to_dict()).encode("ascii")
+            SPACE_SCHEMA.encode("utf-8") + b"\x00" + _canonical_bytes(self.to_dict())
         ).hexdigest()
 
     def tensor(self, name: str) -> PackedGGUFTensorSpace:
@@ -343,11 +346,11 @@ class PackedGGUFWeightSnapshot:
     @property
     def identity(self) -> str:
         return hashlib.sha256(
-            SNAPSHOT_SCHEMA.encode("utf-8") + b"\x00" + _canonical_hash({
+            SNAPSHOT_SCHEMA.encode("utf-8") + b"\x00" + _canonical_bytes({
                 "representation_digest": self.space.representation_digest,
                 "parameter_space_digest": self.space.digest,
                 "tensor_content": [[name, manifest.content_digest] for name, manifest in self.manifests],
-            }).encode("ascii")
+            })
         ).hexdigest()
 
     def manifest_for(self, name: str) -> Any:
