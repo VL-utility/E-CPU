@@ -829,6 +829,12 @@ from .packed_gguf_weight_ground import (
     PackedGGUFWeightSnapshot,
     PackedWeightGroundRefused,
 )
+from .ggml_dequantization_lens import (
+    DequantizedGGMLBlock,
+    GGMLDequantizationRefused,
+    dequantize_ggml_block,
+    dequantize_snapshot_block,
+)
 from .qwen3_tensor_role_ground import (
     Qwen3TensorRoleGround,
     Qwen3TensorRoleGroundRefused,
@@ -1905,6 +1911,10 @@ __all__ = [
     "PackedGGUFTensorSpace",
     "PackedGGUFWeightSnapshot",
     "PackedWeightGroundRefused",
+    "DequantizedGGMLBlock",
+    "GGMLDequantizationRefused",
+    "dequantize_ggml_block",
+    "dequantize_snapshot_block",
     "Qwen3TensorRoleGround",
     "Qwen3TensorRoleGroundRefused",
     "TensorRoleObservation",
