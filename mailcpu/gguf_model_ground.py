@@ -212,8 +212,35 @@ _META_NAMES = {
     6: "FLOAT32", 7: "BOOL", 8: "STRING", 9: "ARRAY", 10: "UINT64",
     11: "INT64", 12: "FLOAT64",
 }
-_SELECTED_STRING_KEYS = {"general.architecture", "general.name", "general.basename"}
-_SELECTED_INTEGER_KEYS = {"general.alignment", "split.no", "split.count", "general.file_type", "general.quantization_version"}
+_QWEN3_MOE_INTEGER_KEYS = {
+    "qwen3moe.block_count",
+    "qwen3moe.context_length",
+    "qwen3moe.embedding_length",
+    "qwen3moe.feed_forward_length",
+    "qwen3moe.expert_feed_forward_length",
+    "qwen3moe.expert_count",
+    "qwen3moe.expert_used_count",
+    "qwen3moe.attention.head_count",
+    "qwen3moe.attention.head_count_kv",
+    "qwen3moe.attention.key_length",
+    "qwen3moe.attention.value_length",
+}
+_QWEN3_MOE_FLOAT_KEYS = {
+    "qwen3moe.attention.layer_norm_rms_epsilon",
+    "qwen3moe.rope.freq_base",
+}
+_QWEN3_MOE_STRING_KEYS = {
+    "qwen3moe.hidden_activation",
+}
+_SELECTED_STRING_KEYS = {
+    "general.architecture", "general.name", "general.basename",
+    *_QWEN3_MOE_STRING_KEYS,
+}
+_SELECTED_INTEGER_KEYS = {
+    "general.alignment", "split.no", "split.count", "general.file_type",
+    "general.quantization_version", *_QWEN3_MOE_INTEGER_KEYS,
+}
+_SELECTED_FLOAT_KEYS = _QWEN3_MOE_FLOAT_KEYS
 _SELECTED_ARRAY_KEYS = {
     "tokenizer.ggml.tokens", "tokenizer.ggml.merges", "tokenizer.ggml.token_type",
     "tokenizer.ggml.scores", "tokenizer.ggml.added_tokens",
@@ -714,6 +741,20 @@ def _read_selected_integer(cursor: _Cursor, value_start: int, value_type: int, l
     return struct.unpack(cursor.byte_order + _SCALAR_FORMATS[value_type], raw)[0]
 
 
+def _read_selected_float(cursor: _Cursor, value_start: int, value_type: int, label: str) -> float:
+    if value_type not in {6, 12}:
+        raise GGUFGroundRefused(f"{label} must use GGUF FLOAT32 or FLOAT64 metadata")
+    current = cursor.position
+    cursor.position = value_start
+    width = _META_WIDTHS[value_type]
+    raw = cursor.read(width, label)
+    cursor.position = current
+    value = struct.unpack(cursor.byte_order + _SCALAR_FORMATS[value_type], raw)[0]
+    if not math.isfinite(value):
+        raise GGUFGroundRefused(f"{label} must be finite")
+    return float(value)
+
+
 def _parse_gguf_stream(
     stream: BinaryIO,
     *,
@@ -774,6 +815,8 @@ def _parse_gguf_stream(
             selected[key] = _read_selected_string(cursor, value_offset, value_type, key)
         elif key in _SELECTED_INTEGER_KEYS:
             selected[key] = _read_selected_integer(cursor, value_offset, value_type, key)
+        elif key in _SELECTED_FLOAT_KEYS:
+            selected[key] = _read_selected_float(cursor, value_offset, value_type, key)
         elif key in _SELECTED_ARRAY_KEYS:
             if value_type != 9:
                 raise GGUFGroundRefused(f"{key} must be encoded as a GGUF ARRAY")
