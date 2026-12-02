@@ -418,7 +418,65 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 mapped_gguf.add(target_name)
 
         config = hfg.configuration
-        expected_roles = {"model.token_embedding", "model.final_norm", "model.output_head"}
+        hidden = _positive(config, "hidden_size")
+        vocab = _positive(config, "vocab_size")
+        query_width = _positive(config, "num_attention_heads") * _positive(config, "head_dim")
+        kv_width = _positive(config, "num_key_value_heads") * _positive(config, "head_dim")
+        head_dim = _positive(config, "head_dim")
+        experts = _positive(config, "num_experts")
+        expert_ffn = _positive(config, "moe_intermediate_size")
+        expected_by_role: dict[str, tuple[str, str, tuple[int, ...], tuple[int, ...]]] = {
+            "model.token_embedding": (
+                "model.embed_tokens.weight", "token_embd.weight",
+                (vocab, hidden), (hidden, vocab),
+            ),
+            "model.final_norm": (
+                "model.norm.weight", "output_norm.weight",
+                (hidden,), (hidden,),
+            ),
+            "model.output_head": (
+                "lm_head.weight", "output.weight",
+                (vocab, hidden), (hidden, vocab),
+            ),
+        }
+        for layer in range(_positive(config, "num_hidden_layers")):
+            source_prefix = f"model.layers.{layer}"
+            target_prefix = f"blk.{layer}"
+            layer_roles = {
+                "attention_norm": ("input_layernorm.weight", "attn_norm.weight", (hidden,), (hidden,)),
+                "query_projection": ("self_attn.q_proj.weight", "attn_q.weight", (query_width, hidden), (hidden, query_width)),
+                "key_projection": ("self_attn.k_proj.weight", "attn_k.weight", (kv_width, hidden), (hidden, kv_width)),
+                "value_projection": ("self_attn.v_proj.weight", "attn_v.weight", (kv_width, hidden), (hidden, kv_width)),
+                "query_norm": ("self_attn.q_norm.weight", "attn_q_norm.weight", (head_dim,), (head_dim,)),
+                "key_norm": ("self_attn.k_norm.weight", "attn_k_norm.weight", (head_dim,), (head_dim,)),
+                "attention_output": ("self_attn.o_proj.weight", "attn_output.weight", (hidden, query_width), (query_width, hidden)),
+                "feed_forward_norm": ("post_attention_layernorm.weight", "ffn_norm.weight", (hidden,), (hidden,)),
+                "router": ("mlp.gate.weight", "ffn_gate_inp.weight", (experts, hidden), (hidden, experts)),
+            }
+            for role, (source_suffix, target_suffix, source_shape, target_shape) in layer_roles.items():
+                expected_by_role[f"layer.{layer}.{role}"] = (
+                    f"{source_prefix}.{source_suffix}",
+                    f"{target_prefix}.{target_suffix}",
+                    source_shape,
+                    target_shape,
+                )
+            for role, target_suffix in (
+                ("expert_gate", "ffn_gate_exps.weight"),
+                ("expert_up", "ffn_up_exps.weight"),
+            ):
+                expected_by_role[f"layer.{layer}.{role}"] = (
+                    f"{source_prefix}.mlp.experts.gate_up_proj.weight",
+                    f"{target_prefix}.{target_suffix}",
+                    (experts, 2 * expert_ffn, hidden),
+                    (hidden, expert_ffn, experts),
+                )
+            expected_by_role[f"layer.{layer}.expert_down"] = (
+                f"{source_prefix}.mlp.experts.down_proj.weight",
+                f"{target_prefix}.ffn_down_exps.weight",
+                (experts, hidden, expert_ffn),
+                (expert_ffn, hidden, experts),
+            )
+        expected_roles = set(expected_by_role)
         for layer in range(_positive(config, "num_hidden_layers")):
             expected_roles.update({
                 f"layer.{layer}.attention_norm",
@@ -436,6 +494,22 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             })
         if set(roles) != expected_roles:
             raise GGUFTensorRoleCrosswalkRefused("tensor-role records do not cover the complete declared Qwen3-MoE role set")
+        for record in records:
+            role = record["role"]
+            if role == "model.output_head" and record["hfr_source"] is None:
+                continue
+            expected_source, expected_target, expected_source_shape, expected_target_shape = expected_by_role[role]
+            source = record["hfr_source"]
+            target = record["gguf_target"]
+            if (
+                source is None
+                or target is None
+                or source["name"] != expected_source
+                or target["name"] != expected_target
+                or tuple(source["shape_hf_order"]) != expected_source_shape
+                or tuple(target["shape_ggml_order"]) != expected_target_shape
+            ):
+                raise GGUFTensorRoleCrosswalkRefused(f"tensor role {role!r} does not match its pinned source/target name and shape law")
         if "model.output_head" in roles and next(record for record in records if record["role"] == "model.output_head")["hfr_source"] is None:
             if (
                 config.get("tie_word_embeddings") is not True
