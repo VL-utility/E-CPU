@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import struct
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -352,6 +353,38 @@ def test_loader_incompatible_dense_mlp_layer_is_refused(tmp_path):
         Qwen3MoEGGUFTensorRoleCrosswalk.from_grounds(gguf, hfg)
 
 
+def test_hfr_inventory_with_overlapping_tensor_ranges_is_refused(tmp_path):
+    config = _config()
+    hfg = _make_hfg(config)
+    inventory = list(hfg.tensor_inventory)
+    first = inventory[0]
+    second = inventory[1]
+    inventory[1] = (
+        second[0], second[1], second[2], second[3],
+        second[4], first[5], second[6],
+    )
+    forged = HFModelGround(
+        hfg.repository, hfg.revision, config,
+        tensor_inventory=tuple(inventory),
+        observation_scope="hfr_header_observed",
+    )
+    gguf = _make_gguf(tmp_path / "overlap.gguf", config=config)
+    with pytest.raises(GGUFTensorRoleCrosswalkRefused, match="overlap"):
+        Qwen3MoEGGUFTensorRoleCrosswalk.from_grounds(gguf, forged)
+
+
+def test_expert_split_segment_offsets_are_rechecked_when_descriptor_is_constructed(model_pair):
+    _, hfg, gguf = model_pair
+    crosswalk = Qwen3MoEGGUFTensorRoleCrosswalk.from_grounds(gguf, hfg)
+    records = [dict(record) for record in crosswalk.role_records]
+    gate_index = next(i for i, record in enumerate(records) if record["role"] == "layer.0.expert_gate")
+    gate = records[gate_index]
+    gate["source_segments"] = [dict(segment) for segment in gate["source_segments"]]
+    gate["source_segments"][0]["shard_data_offset"] += 1
+    with pytest.raises(GGUFTensorRoleCrosswalkRefused, match="expert split source segment geometry"):
+        replace(crosswalk, role_records=tuple(records))
+
+
 def test_aggregated_expert_source_shape_must_match_converter_split_contract(tmp_path):
     config = _config()
     hfg = _make_hfg(config)
@@ -360,7 +393,7 @@ def test_aggregated_expert_source_shape_must_match_converter_split_contract(tmp_
             name,
             dtype,
             (shape[0], shape[1] + 1, shape[2]) if name == "model.layers.0.mlp.experts.gate_up_proj.weight" else shape,
-            size + (shape[2] * 4 if name == "model.layers.0.mlp.experts.gate_up_proj.weight" else 0),
+            size + (shape[0] * shape[2] * 4 if name == "model.layers.0.mlp.experts.gate_up_proj.weight" else 0),
             shard,
             offset,
             header_sha,
@@ -386,7 +419,8 @@ def test_tied_output_head_records_native_loader_duplicate_fallback(tmp_path):
     assert output["hfr_source"] is None
     assert output["gguf_target"] is None
     assert "duplicates token_embd" in output["shape_law"]
-    assert not crosswalk.tensor_roles_admitted
+    assert crosswalk.tensor_roles_admitted
+    assert crosswalk.to_dict()["evidence_status"]["semantic_model_ground_admitted"] is False
 
 
 def test_tensor_role_descriptor_is_immutable_after_identity(model_pair):
