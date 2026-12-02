@@ -106,6 +106,66 @@ def _plain(value: Any) -> Any:
     return value
 
 
+_HFR_DTYPE_BYTES = MappingProxyType({
+    "F64": 8, "F32": 4, "BF16": 2, "F16": 2,
+    "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1,
+    "F8_E4M3FN": 1, "F8_E5M2": 1, "F8_E4M3": 1,
+    "F8_E4M3FNUZ": 1, "F8_E5M2FNUZ": 1, "F8_E8M0": 1,
+    "U16": 2, "U32": 4, "U64": 8,
+})
+
+
+def _validate_hfr_inventory(hfg: HFModelGround) -> dict[str, dict[str, Any]]:
+    """Recheck the structural invariants of a caller-supplied HFR header inventory."""
+    inventory: dict[str, dict[str, Any]] = {}
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for entry in hfg.tensor_inventory:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 7:
+            raise GGUFTensorRoleCrosswalkRefused("HFR tensor inventory record must have seven fields")
+        name, dtype, shape, size, shard, offset, header_digest = entry
+        if type(name) is not str or not name or name in inventory:
+            raise GGUFTensorRoleCrosswalkRefused("HFR tensor names must be unique non-empty text")
+        if dtype not in _HFR_DTYPE_BYTES:
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR dtype is not admitted by the pinned inventory: {dtype!r}")
+        if not isinstance(shape, (tuple, list)) or not shape or any(type(dim) is not int or dim <= 0 for dim in shape):
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR tensor shape is invalid for {name}")
+        if type(size) is not int or size <= 0 or type(offset) is not int or offset < 0:
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR byte extent is invalid for {name}")
+        if type(shard) is not str or not shard:
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR shard reference is invalid for {name}")
+        if (
+            type(header_digest) is not str
+            or len(header_digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in header_digest)
+        ):
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR header digest is invalid for {name}")
+        elements = 1
+        for dimension in shape:
+            elements *= dimension
+        expected_bytes = elements * _HFR_DTYPE_BYTES[dtype]
+        if size != expected_bytes or offset > (1 << 64) - 1 - size:
+            raise GGUFTensorRoleCrosswalkRefused(f"HFR byte length disagrees with shape/dtype for {name}")
+        ranges.setdefault(shard, []).append((offset, offset + size))
+        inventory[name] = {
+            "name": name,
+            "dtype": dtype,
+            "shape": tuple(shape),
+            "data_bytes": size,
+            "shard": shard,
+            "data_offset": offset,
+            "header_digest": header_digest,
+        }
+    if not inventory:
+        raise GGUFTensorRoleCrosswalkRefused("HFR tensor inventory is empty")
+    for shard, spans in ranges.items():
+        previous_end = 0
+        for start, end in sorted(spans):
+            if start < previous_end:
+                raise GGUFTensorRoleCrosswalkRefused(f"HFR tensor byte ranges overlap in shard {shard}")
+            previous_end = end
+    return inventory
+
+
 def _positive(config: Mapping[str, Any], name: str) -> int:
     value = config.get(name)
     if type(value) is not int or value <= 0:
@@ -267,18 +327,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
         if _positive(config, "num_experts_per_tok") > experts:
             raise GGUFTensorRoleCrosswalkRefused("active expert count exceeds total experts")
 
-        hf_map = {
-            name: {
-                "name": name,
-                "dtype": dtype,
-                "shape": tuple(shape),
-                "data_bytes": size,
-                "shard": shard,
-                "data_offset": offset,
-                "header_digest": header_digest,
-            }
-            for name, dtype, shape, size, shard, offset, header_digest in hfg.tensor_inventory
-        }
+        hf_map = _validate_hfr_inventory(hfg)
         gguf_map = {tensor.name: tensor for tensor in gguf.tensors}
         used_hf: set[str] = set()
         used_gguf: set[str] = set()
@@ -478,7 +527,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                         "layout_status": target.layout_status,
                         "alias_of": target.alias_of,
                     },
-                    "shape_law": "split HF axis 1 then reverse dimensions; preserve each slice's contiguous element order",
+                    "shape_law": "for each expert, slice axis 1, concatenate expert slices in ascending ID, then reverse dimensions; preserve each slice's contiguous element order",
                     "source_slice": list(interval),
                     "source_segments": source_segments,
                     "source_segment_order": "ascending-expert-index",
