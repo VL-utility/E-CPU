@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 import platform
 import sys
@@ -107,7 +108,7 @@ def _source_evidence(data: bytes, source_id: str = "fixture:qwen-test"):
             "adapter": "llm-asm.source-ref",
             "adapter_version": "1",
             "hash_algorithm": "sha256",
-            "format_hint": "opaque",
+            "format_hint": "gguf-v3-by-magic",
         },
     }
     canonical = json.dumps(
@@ -283,6 +284,57 @@ def test_engine_digest_is_the_executable_byte_identity(tmp_path):
     engine.write_bytes(b"fixture-engine")
     engine.chmod(0o755)
     assert llm_asm_engine_digest(engine) == hashlib.sha256(b"fixture-engine").hexdigest()
+
+
+def test_backend_profile_must_bind_the_exact_gguf_representation_digest(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["gguf_representation_digest"] = "0" * 64
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="gguf_representation_digest"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
+
+
+def test_backend_profile_must_declare_the_observed_architecture(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["supported_architectures"] = ("qwen35",)
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="architecture 'qwen3'"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
+
+
+def test_backend_profile_must_declare_every_observed_tensor_codec(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["supported_tensor_types"] = ("F32",)
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="does not declare tensor types: Q8_0"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
 
 
 def test_resident_engine_generates_and_returns_ecpu_receipt(tmp_path):
