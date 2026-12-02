@@ -153,8 +153,27 @@ def qwen3_gguf_hf_crosswalk(
         raise TypeError("gguf must be a GGUFRepresentationGround")
     if not isinstance(hf, HFModelGround):
         raise TypeError("hf must be a source-pinned HFModelGround")
-    if hf.family != "qwen3":
+    try:
+        hf_family = hf.family
+        config = hf.configuration
+        hf_descriptor_digest = hf.descriptor_digest
+        hf_repository = hf.repository
+        hf_revision = hf.revision
+        hf_observation_scope = hf.observation_scope
+    except AttributeError as exc:
+        raise GGUFHFCrosswalkRefused("HFModelGround is missing a required source-pinned descriptor field") from exc
+    if hf_family != "qwen3":
         raise GGUFHFCrosswalkRefused("crosswalk currently covers dense Qwen3 HF Grounds only")
+    if not isinstance(config, Mapping):
+        raise GGUFHFCrosswalkRefused("HFModelGround configuration must be a mapping")
+    if (
+        type(hf_descriptor_digest) is not str
+        or len(hf_descriptor_digest) != 64
+        or any(character not in "0123456789abcdef" for character in hf_descriptor_digest)
+    ):
+        raise GGUFHFCrosswalkRefused("HFModelGround descriptor digest is invalid")
+    if type(hf_repository) is not str or not hf_repository or type(hf_revision) is not str or not hf_revision:
+        raise GGUFHFCrosswalkRefused("HFModelGround repository/revision provenance is incomplete")
     if gguf.architecture != "qwen3":
         raise GGUFHFCrosswalkRefused("GGUF general.architecture must be exactly 'qwen3'")
     if not gguf.is_single_file_model:
@@ -162,7 +181,6 @@ def qwen3_gguf_hf_crosswalk(
     if not gguf.tensor_layout_complete:
         raise GGUFHFCrosswalkRefused("Qwen3 GGUF representation has unknown/retired tensor codecs")
 
-    config = hf.configuration
     metadata = gguf.selected_metadata
     prefix = "qwen3."
     relations: list[FieldRelation] = []
@@ -267,10 +285,10 @@ def qwen3_gguf_hf_crosswalk(
         "schema": SCHEMA,
         "gguf_representation_digest": gguf.descriptor_digest,
         "gguf_source_content_digest": gguf.source_content_digest,
-        "hf_model_ground_digest": hf.descriptor_digest,
-        "hf_repository": hf.repository,
-        "hf_revision": hf.revision,
-        "hf_observation_scope": hf.observation_scope,
+        "hf_model_ground_digest": hf_descriptor_digest,
+        "hf_repository": hf_repository,
+        "hf_revision": hf_revision,
+        "hf_observation_scope": hf_observation_scope,
         "family": "qwen3",
         "relations": [relation.to_dict() for relation in relations],
         "verified_fields": list(verified),
