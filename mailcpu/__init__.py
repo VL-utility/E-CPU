@@ -823,6 +823,10 @@ from .gguf_hf_qwen3moe_crosswalk import (
     GGUFSemanticCrosswalkRefused,
     Qwen3MoEGGUFHFCrosswalk,
 )
+from .gguf_hf_qwen3moe_tensor_roles import (
+    GGUFTensorRoleCrosswalkRefused,
+    Qwen3MoEGGUFTensorRoleCrosswalk,
+)
 from .packed_gguf_weight_ground import (
     PackedGGUFParameterSpace,
     PackedGGUFTensorSpace,
@@ -1896,6 +1900,8 @@ __all__ = [
     "GGUFRepresentationGround",
     "GGUFSemanticCrosswalkRefused",
     "Qwen3MoEGGUFHFCrosswalk",
+    "GGUFTensorRoleCrosswalkRefused",
+    "Qwen3MoEGGUFTensorRoleCrosswalk",
     "PackedGGUFParameterSpace",
     "PackedGGUFTensorSpace",
     "PackedGGUFWeightSnapshot",
