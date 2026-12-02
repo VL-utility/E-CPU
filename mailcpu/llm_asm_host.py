@@ -46,6 +46,14 @@ IMPLEMENTATION_ID = "llm.asm.engine-abi.v1"
 _STDERR_TAIL_BYTES = 16_384
 
 
+class _RecoverableEngineRefusal(ComputationalBackendError):
+    """The engine rejected one request but remains synchronized and usable."""
+
+
+class _EngineProtocolError(ComputationalBackendError):
+    """The engine violated the framed protocol; the resident process is no longer trusted."""
+
+
 def _sha256_file(path: Path) -> tuple[str, int]:
     """Hash one regular file without following a symlink."""
     if path.is_symlink():
@@ -57,11 +65,13 @@ def _sha256_file(path: Path) -> tuple[str, int]:
         raise ComputationalBackendError(f"cannot open file for identity verification: {path}") from exc
     digest = hashlib.sha256()
     size = 0
+    owned_fd: int | None = fd
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ComputationalBackendError(f"identity input is not a regular file: {path}")
         with os.fdopen(fd, "rb", closefd=True) as stream:
+            owned_fd = None
             while block := stream.read(1024 * 1024):
                 digest.update(block)
                 size += len(block)
@@ -72,9 +82,9 @@ def _sha256_file(path: Path) -> tuple[str, int]:
             raise ComputationalBackendError(f"file changed while its identity was computed: {path}")
         if size != info.st_size:
             raise ComputationalBackendError(f"file size changed while its identity was computed: {path}")
-    except Exception:
-        # fdopen owns and closes fd after it is entered.
-        raise
+    finally:
+        if owned_fd is not None:
+            os.close(owned_fd)
     return digest.hexdigest(), size
 
 
@@ -207,8 +217,10 @@ class LlmAsmEngineAdapter:
             if model_digest != component.content_digest or model_size != component.size_bytes:
                 raise ComputationalBackendError("model_component bytes differ from the admitted artifact manifest")
 
+            if self.engine_executable.is_symlink():
+                raise ComputationalBackendError("engine_executable must not be a symlink")
             engine_path = self.engine_executable.resolve(strict=True)
-            engine_digest = llm_asm_engine_digest(engine_path)
+            engine_digest = llm_asm_engine_digest(self.engine_executable)
             if engine_digest != profile.implementation_digest:
                 raise ComputationalBackendError("engine executable digest differs from backend profile implementation_digest")
 
@@ -368,17 +380,17 @@ class LlmAsmEngineAdapter:
         header = self._read_exact(fd, ABI_HEADER_BYTES, deadline, process)
         kind, payload_size, returned_id = struct.unpack("<IIQ", header)
         if returned_id != request_id:
-            raise ComputationalBackendError("Engine ABI response request_id does not match the active request")
+            raise _EngineProtocolError("Engine ABI response request_id does not match the active request")
         maximum = ABI_MAX_TOKEN_PIECE_BYTES if kind == ABI_TOKEN else 8
         if payload_size > maximum:
-            raise ComputationalBackendError("Engine ABI response payload exceeds its declared frame limit")
+            raise _EngineProtocolError("Engine ABI response payload exceeds its declared frame limit")
         payload = self._read_exact(fd, payload_size, deadline, process) if payload_size else b""
         if kind in {ABI_END, ABI_ACK, ABI_ERROR} and payload:
-            raise ComputationalBackendError("Engine ABI control response must have an empty payload")
+            raise _EngineProtocolError("Engine ABI control response must have an empty payload")
         if kind == ABI_READY and len(payload) != 8:
-            raise ComputationalBackendError("Engine ABI READY must contain prompt and cached token counts")
+            raise _EngineProtocolError("Engine ABI READY must contain prompt and cached token counts")
         if kind == ABI_TOKEN and not payload:
-            raise ComputationalBackendError("Engine ABI TOKEN must contain at least one byte")
+            raise _EngineProtocolError("Engine ABI TOKEN must contain at least one byte")
         return kind, payload
 
     def _break_process(self) -> None:
@@ -450,7 +462,7 @@ class LlmAsmEngineAdapter:
                 self._send_frame(process, ABI_BEGIN, begin, wire_id, deadline)
                 kind, ready = self._receive_frame(process, wire_id, deadline)
                 if kind == ABI_ERROR:
-                    raise ComputationalBackendError("llm.asm refused BEGIN request: " + self._diagnostics())
+                    raise _RecoverableEngineRefusal("llm.asm refused BEGIN request: " + self._diagnostics())
                 if kind != ABI_READY:
                     raise ComputationalBackendError(f"expected ABI_READY, received frame kind {kind:#x}")
                 prompt_tokens, cached_tokens = struct.unpack("<II", ready)
@@ -470,7 +482,7 @@ class LlmAsmEngineAdapter:
                         ended = True
                         break
                     if kind == ABI_ERROR:
-                        raise ComputationalBackendError("llm.asm refused NEXT request: " + self._diagnostics())
+                        raise _RecoverableEngineRefusal("llm.asm refused NEXT request: " + self._diagnostics())
                     if kind != ABI_TOKEN:
                         raise ComputationalBackendError(f"expected ABI_TOKEN or ABI_END, received frame kind {kind:#x}")
                     generated.extend(piece)
@@ -479,14 +491,14 @@ class LlmAsmEngineAdapter:
                         self._send_frame(process, ABI_CANCEL, b"", wire_id, deadline)
                         cancel_kind, _ = self._receive_frame(process, wire_id, deadline)
                         if cancel_kind != ABI_ACK:
-                            raise ComputationalBackendError("llm.asm did not acknowledge output-limit cancellation")
+                            raise _EngineProtocolError("llm.asm did not acknowledge output-limit cancellation")
                         raise ComputationalBackendError("generated text exceeds backend max_output_bytes")
 
                 if not ended:
                     self._send_frame(process, ABI_CANCEL, b"", wire_id, deadline)
                     cancel_kind, _ = self._receive_frame(process, wire_id, deadline)
                     if cancel_kind != ABI_ACK:
-                        raise ComputationalBackendError("llm.asm did not acknowledge token-limit cancellation")
+                        raise _EngineProtocolError("llm.asm did not acknowledge token-limit cancellation")
 
                 text = generated.decode("utf-8", errors="strict")
                 return {
@@ -503,9 +515,12 @@ class LlmAsmEngineAdapter:
                     "deterministic_profile": self._profile.deterministic,
                     "state_scope": "resident-host-process",
                 }
+            except _RecoverableEngineRefusal:
+                # ABI_ERROR closes the current context but leaves the command
+                # stream synchronized for another BEGIN.
+                raise
             except ComputationalBackendError:
-                # ABI_ERROR is a recoverable request refusal. Other protocol
-                # errors are handled below and mark the transport as broken.
+                self._break_process()
                 raise
             except (OSError, EOFError, TimeoutError, selectors.SelectorError, UnicodeDecodeError, struct.error) as exc:
                 self._break_process()
