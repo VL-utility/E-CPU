@@ -56,7 +56,9 @@ The GGML header calls its type enum authoritative and new values may be appended
 
 The parser supports little-endian v2/v3 and big-endian v3. Unknown metadata keys are preserved by exact key/type/offset/length inventory. Selected string metadata is UTF-8 validated. Tokenizer arrays are structurally indexed by element type/count/byte range but their members are not decoded or semantically validated; token strings may contain non-UTF8 bytes.
 
-A GGUF file with split.count greater than 1 is described as one shard. It is not considered a complete model and the current resident host refuses it. A future composite shard-set Ground must bind every shard, ordering/coverage, duplicate tensor names, and cross-shard invariants before a multi-file model is admitted.
+A GGUF file with split.count greater than 1 is described as one shard. It is not considered a complete model by itself. The implemented [GGR-001 shard-set Ground](GGUF_SHARD_SET_GGR001.md) composes parsed per-file Grounds and verifies complete, unique index coverage, shared format and metadata invariants, source identities, and the model-wide tensor-name namespace. It returns a canonical aggregate descriptor and exact shard-relative tensor addresses.
+
+GGR-001 is not yet wired into LLM-HOST-001: the resident adapter still accepts one model_component and binds one GGUF-001 descriptor. A multi-file model therefore remains refused by the current resident host. The next host integration must explicitly bind every artifact component and pass a supported multi-file representation to the engine; it must not silently select shard zero or treat the aggregate receipt as proof of numerical model support.
 
 ## 4. E-CPU host admission
 
