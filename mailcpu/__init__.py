@@ -817,6 +817,7 @@ from .computational_host import (
 
 from .llm_asm_host import (
     LlmAsmEngineAdapter,
+    llm_asm_adapter_digest,
     llm_asm_engine_digest,
 )
 
@@ -1878,6 +1879,7 @@ __all__ = [
     "LocalComputationalHost",
     "LlmAsmEngineAdapter",
     "TransitComputationalHost",
+    "llm_asm_adapter_digest",
     "llm_asm_engine_digest",
     "admit_computational_artifact_directory",
     "build_computational_host_event",
