@@ -227,12 +227,22 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 "tied-by-HF-configuration-claim-not-byte-verified",
             }:
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role record evidence grade is invalid")
+            if record["layer"] is not None and (type(record["layer"]) is not int or record["layer"] < 0):
+                raise GGUFTensorRoleCrosswalkRefused("tensor-role layer coordinate is invalid")
             if type(record["shape_law"]) is not str or not record["shape_law"]:
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role shape law must be non-empty text")
+            source = record["hfr_source"]
+            target = record["gguf_target"]
+            if source is not None and not isinstance(source, Mapping):
+                raise GGUFTensorRoleCrosswalkRefused("HFR tensor source record must be a mapping or absent")
+            if target is not None and not isinstance(target, Mapping):
+                raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target record must be a mapping or absent")
             if extras:
                 segments = record["source_segments"]
                 if (
-                    type(record["source_segment_order"]) is not str
+                    not record["role"].endswith(("expert_gate", "expert_up"))
+                    or not isinstance(source, Mapping)
+                    or type(record["source_segment_order"]) is not str
                     or record["source_segment_order"] != "ascending-expert-index"
                     or not isinstance(segments, (tuple, list))
                     or not segments
@@ -249,14 +259,23 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                     offset = segment["offset_within_hfr_tensor"]
                     shard_offset = segment["shard_data_offset"]
                     byte_length = segment["byte_length"]
+                    coords = segment["logical_coordinates"]
                     if (
-                        type(expert_index) is not int or expert_index <= previous_expert
+                        type(expert_index) is not int or expert_index != previous_expert + 1
                         or type(offset) is not int or offset < 0
-                        or type(shard_offset) is not int or shard_offset < 0
+                        or type(shard_offset) is not int or shard_offset != source.get("data_offset", -1) + offset
                         or type(byte_length) is not int or byte_length <= 0
-                        or not isinstance(segment["logical_coordinates"], Mapping)
+                        or not isinstance(coords, Mapping)
+                        or set(coords) != {"expert", "axis_1_start", "axis_1_end_exclusive", "hidden_axis"}
+                        or coords.get("expert") != expert_index
+                        or type(coords.get("axis_1_start")) is not int
+                        or type(coords.get("axis_1_end_exclusive")) is not int
+                        or not isinstance(coords.get("hidden_axis"), (tuple, list))
+                        or len(coords["hidden_axis"]) != 2
                     ):
                         raise GGUFTensorRoleCrosswalkRefused("expert split source segment geometry is invalid")
+                    if offset > source.get("data_bytes", 0) - byte_length:
+                        raise GGUFTensorRoleCrosswalkRefused("expert split source segment exceeds the HFR tensor extent")
                     previous_expert = expert_index
         hf_names = tuple(self.unmapped_hf_tensor_names)
         gguf_names = tuple(self.unmapped_gguf_tensor_names)
