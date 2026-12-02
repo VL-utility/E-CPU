@@ -418,8 +418,16 @@ class GGUFRepresentationGround:
         require_single_file: bool = True,
     ) -> dict[str, Any]:
         """Check explicit backend capability declarations; this is not numeric qualification."""
+        if isinstance(supported_architectures, (str, bytes)) or not isinstance(supported_architectures, Sequence):
+            raise GGUFGroundRefused("supported_architectures must be a sequence of names")
+        if isinstance(supported_tensor_types, (str, bytes)) or not isinstance(supported_tensor_types, Sequence):
+            raise GGUFGroundRefused("supported_tensor_types must be a sequence of names")
         architectures = tuple(supported_architectures)
         type_names = tuple(supported_tensor_types)
+        if any(type(name) is not str or not name for name in architectures):
+            raise GGUFGroundRefused("supported architecture names must be non-empty text")
+        if any(type(name) is not str or not name for name in type_names):
+            raise GGUFGroundRefused("supported tensor type names must be non-empty text")
         reasons: list[str] = []
         if not self.architecture:
             reasons.append("general.architecture is absent")
@@ -552,8 +560,8 @@ def _read_selected_string(cursor: _Cursor, value_start: int, value_type: int, la
         text = raw.decode("utf-8", errors="strict")
     except UnicodeError as exc:
         raise GGUFGroundRefused(f"{label} is not valid UTF-8") from exc
-    if not text:
-        raise GGUFGroundRefused(f"{label} must not be empty")
+    if not text or "\x00" in text:
+        raise GGUFGroundRefused(f"{label} must be non-empty text without NUL")
     return text
 
 
