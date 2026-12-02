@@ -55,7 +55,7 @@ Build the Linux engines in the llm.asm-vl checkout:
 make -C 00-engine linux-engine
 ~~~
 
-Choose the resident executable matching the model family (for example, qwen35 for Qwen3.5, or asm-llm-gpu for the dense families supported by that backend). The current E-CPU adapter accepts **single-file GGUF v2/v3 only**; ASMBIN and split-shard models are not yet admitted by this path. Check the file with the engine's CPU inspector:
+Choose the resident executable matching the model family (for example, qwen35 for Qwen3.5, or asm-llm-gpu for the dense families supported by that backend). The current resident E-CPU adapter accepts **single-file GGUF v2/v3 only**; ASMBIN and split-shard models are not yet executable by this path. E-CPU now has a separate [GMS-001 multi-file preflight](GGUF_MODEL_SET_PREFLIGHT_GMS001.md) for explicit dense-Qwen3 shard sets. It verifies every component against the composite manifest, rebuilds GGR-001 and Q3SG-001, and requires the backend profile to bind those identities. This preflight does not start the resident process or grant permission to pass only shard zero; the native engine still needs the GMS-001 multi-map loader. Check a single-file model with the engine's CPU inspector:
 
 ~~~sh
 00-engine/bin/llm-asm inspect /models/model.gguf
@@ -67,7 +67,7 @@ Copy the model into an artifact directory controlled by the E-CPU host. Optional
 python 00-engine/tools/source_ref.py /path/to/model.gguf --source-id model:qwen3:local > model.source-evidence.json
 ~~~
 
-The E-CPU adapter verifies that this SourceRef has the expected schema, its domain-separated digest matches, its scope is complete-object, and its SHA-256/byte length match the admitted model component. This is a content/provenance record, not origin authentication. The evidence can be attached to the composite manifest metadata under source_evidence; E-CPU's composite manifest then binds it along with the artifact files.
+The E-CPU single-file adapter verifies that this SourceRef has the expected schema, its domain-separated digest matches, its scope is complete-object, and its SHA-256/byte length match the admitted model component. This is a content/provenance record, not origin authentication. The evidence can be attached to the composite manifest metadata under source_evidence; E-CPU's composite manifest then binds it along with the artifact files. For GMS-001, a multi-file artifact must not reuse one `source_evidence` record for all shards. Optional per-file records belong in `source_evidence_by_component`, keyed by exact component path and bound inside the composite manifest.
 
 Run the complete example from an E-CPU checkout. The capability flags are **declarations by the operator for the exact backend build**, not inferred by filename and not automatically certified by this tool:
 
@@ -127,7 +127,46 @@ The NASM process owns its internal memory/cache while it is alive. Dense-engine 
 
 A future stateful host extension should reuse E-CPU's existing ComputationalSessionStore, ComputationalObjectStore, state lineage, and recovery authorities. It must add a model-state schema and an explicit engine export/import or replay contract. Until then, unload/restart means a new realizer session, not a recoverable continuation.
 
-## 6. Next research obligations
+## 6. Multi-file preflight boundary
+
+The GMS-001 preflight is available for dense-Qwen3 only:
+
+~~~python
+from mailcpu.gguf_model_set_admission import (
+    ModelShardComponent,
+    admit_dense_qwen3_model_set,
+)
+
+preflight = admit_dense_qwen3_model_set(
+    manifest=manifest,
+    artifact_root=artifact_root,
+    profile=profile,
+    shard_components=(
+        ModelShardComponent("weights/part-00001.gguf", 0),
+        ModelShardComponent("weights/part-00002.gguf", 1),
+    ),
+    hf_ground=hf_ground,
+)
+assert preflight.execution_admitted is False
+~~~
+
+The component path/index pairs are explicit and independent of filenames or
+argument order. The function verifies each file against the artifact manifest,
+checks GGUF split metadata, composes the complete shard Ground, binds the
+Qwen3/HFG geometry and role identities to the backend profile, and returns
+source-addressed evidence. The profile must contain the matching
+`artifact_manifest_digest`, `model_shard_components`,
+`gguf_shard_set_digest`,
+`qwen3_gguf_shard_set_crosswalk_identity`, and
+`qwen3_shard_set_tensor_role_identity` values, as well as the declared
+architecture and tensor codec lists.
+
+This is not a substitute for LLM-HOST-001. The preflight deliberately does not
+launch a process, and it does not compare tokenizer array payload bytes,
+verify model weights, or qualify numerical execution. Do not call the current
+single-file adapter with just one member of an admitted multi-file set.
+
+## 7. Next research obligations
 
 1. **Representation admission:** connect the SourceRef and composite manifest to a versioned GGUF/ASMBIN lens, tokenizer identity, tensor inventory, quantization codecs, and architecture-specific Model Ground.
 2. **Numerical qualification:** compare CPU/GPU operator outputs against independent oracles and bind the covered model revision, device, precision, and tolerance into evidence.

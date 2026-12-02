@@ -52,14 +52,18 @@ def _make_gguf(
     tensor_type: int = 0,
     tokenizer_values: tuple[bytes, ...] | None = None,
     header_note: bytes = b"",
+    include_split_no: bool = True,
+    include_split_count: bool = True,
 ) -> bytes:
     metadata = [
         _metadata("general.architecture", 8, _string(architecture.encode("ascii"))),
         _metadata("general.alignment", 4, _u32(alignment)),
-        _metadata("split.no", 2, _u16(index)),
-        _metadata("split.count", 2, _u16(count)),
         _metadata("qwen3.block_count", 4, _u32(block_count)),
     ]
+    if include_split_no:
+        metadata.append(_metadata("split.no", 2, _u16(index)))
+    if include_split_count:
+        metadata.append(_metadata("split.count", 2, _u16(count)))
     if header_note:
         metadata.append(_metadata("vendor.shard_note", 8, _string(header_note)))
     if tokenizer_values is not None:
@@ -97,6 +101,8 @@ def _ground(
     tensor_type: int = 0,
     tokenizer_values: tuple[bytes, ...] | None = None,
     header_note: bytes = b"",
+    include_split_no: bool = True,
+    include_split_count: bool = True,
 ) -> GGUFRepresentationGround:
     names = tensor_names or (f"shard{index}.weight",)
     data = _make_gguf(
@@ -109,8 +115,10 @@ def _ground(
         tensor_type=tensor_type,
         tokenizer_values=tokenizer_values,
         header_note=header_note,
+        include_split_no=include_split_no,
+        include_split_count=include_split_count,
     )
-    path = root / f"shard-{index}-{count}-{architecture}-{block_count}-{alignment}-{tensor_type}.gguf"
+    path = f"shard-{index}-{count}-{architecture}-{block_count}-{alignment}-{tensor_type}.gguf"
     path.write_bytes(data)
     return GGUFRepresentationGround.from_file(
         path,
@@ -162,6 +170,15 @@ def test_missing_shard_is_rejected(tmp_path):
     shard0 = _ground(tmp_path, index=0)
     with pytest.raises(GGUFGroundRefused, match="incomplete"):
         GGUFShardSetGround.from_grounds((shard0,))
+
+
+
+def test_every_shard_must_explicitly_declare_split_index_and_count(tmp_path):
+    shard0 = _ground(tmp_path, index=0, include_split_no=False)
+    shard1 = _ground(tmp_path, index=1)
+
+    with pytest.raises(GGUFGroundRefused, match="explicitly declare split.no and split.count"):
+        GGUFShardSetGround.from_grounds((shard0, shard1))
 
 
 def test_duplicate_shard_index_is_rejected(tmp_path):

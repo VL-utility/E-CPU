@@ -75,6 +75,14 @@ class GGUFShardSetGround:
             raise GGUFGroundRefused(
                 "every shard must be a parsed GGUFRepresentationGround"
             )
+        if any(
+            "split.no" not in shard.selected_metadata
+            or "split.count" not in shard.selected_metadata
+            for shard in shards
+        ):
+            raise GGUFGroundRefused(
+                "every member of a GGUF shard set must explicitly declare split.no and split.count"
+            )
 
         declared_counts = {shard.shard_count for shard in shards}
         if len(declared_counts) != 1:
