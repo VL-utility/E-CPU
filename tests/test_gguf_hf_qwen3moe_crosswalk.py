@@ -48,6 +48,8 @@ def _qwen3moe_gguf(
     rms_epsilon=1e-6,
     rope_theta=1000000.0,
     vocabulary_count=4,
+    hidden_activation: str | None = None,
+    expert_weights_norm: bool | None = None,
     omit: str | None = None,
 ):
     values = [
