@@ -28,6 +28,11 @@ from .computational_host import (
     ComputationalBackendProfile,
     ComputationalHostRequest,
 )
+from .gguf_model_ground import (
+    GGUFGroundRefused,
+    GGUFRepresentationGround,
+    file_stat_signature,
+)
 
 # Wire contract from llm.asm 00-engine/runtime/http-server/engine_abi.inc.
 ABI_HEADER_BYTES = 16
@@ -55,7 +60,7 @@ class _EngineProtocolError(ComputationalBackendError):
     """The engine violated the framed protocol; the resident process is no longer trusted."""
 
 
-def _sha256_file(path: Path) -> tuple[str, int]:
+def _sha256_file(path: Path) -> tuple[str, int, tuple[int, int, int, int, int]]:
     """Hash one regular file without following a symlink."""
     if path.is_symlink():
         raise ComputationalBackendError("engine and model paths must not be symlinks")
@@ -91,7 +96,7 @@ def _sha256_file(path: Path) -> tuple[str, int]:
     finally:
         if owned_fd is not None:
             os.close(owned_fd)
-    return digest.hexdigest(), size
+    return digest.hexdigest(), size, file_stat_signature(after)
 
 
 def validate_source_evidence(
@@ -160,7 +165,7 @@ def llm_asm_adapter_digest() -> str:
     This records the adapter implementation bytes, not a signed package identity
     or proof that the source was reviewed or safely installed.
     """
-    digest, _ = _sha256_file(Path(__file__))
+    digest, _, _ = _sha256_file(Path(__file__))
     return digest
 
 
@@ -171,7 +176,7 @@ def llm_asm_engine_digest(engine_executable: str | os.PathLike[str]) -> str:
     attestation, or proof that the binary implements every claimed operation.
     """
     path = Path(engine_executable).expanduser()
-    digest, _ = _sha256_file(path)
+    digest, _, _ = _sha256_file(path)
     if not os.access(path, os.X_OK):
         raise ComputationalBackendError("llm.asm engine executable does not have execute permission")
     return digest
@@ -227,6 +232,7 @@ class LlmAsmEngineAdapter:
         self._root: Path | None = None
         self._model_path: Path | None = None
         self._profile: ComputationalBackendProfile | None = None
+        self._ground: GGUFRepresentationGround | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._loaded = False
         self._broken = False
@@ -290,7 +296,7 @@ class LlmAsmEngineAdapter:
                 raise ComputationalBackendError("model_component must resolve to a regular file")
             if not model_path.resolve(strict=True).is_relative_to(root):
                 raise ComputationalBackendError("model_component escapes the admitted artifact root")
-            model_digest, model_size = _sha256_file(model_path)
+            model_digest, model_size, model_signature = _sha256_file(model_path)
             if model_digest != component.content_digest or model_size != component.size_bytes:
                 raise ComputationalBackendError("model_component bytes differ from the admitted artifact manifest")
 
@@ -301,6 +307,54 @@ class LlmAsmEngineAdapter:
                 expected_content_digest=component.content_digest,
                 expected_size_bytes=component.size_bytes,
             )
+
+            try:
+                ground = GGUFRepresentationGround.from_file(
+                    model_path,
+                    expected_content_digest=model_digest,
+                    expected_size_bytes=model_size,
+                    expected_stat_signature=model_signature,
+                )
+            except GGUFGroundRefused as exc:
+                raise ComputationalBackendError(f"GGUF representation Ground refused model: {exc}") from exc
+
+            architectures_raw = configuration.get("supported_architectures")
+            tensor_types_raw = configuration.get("supported_tensor_types")
+            if not isinstance(architectures_raw, (tuple, list)) or not architectures_raw:
+                raise ComputationalBackendError("backend profile must declare supported_architectures")
+            if not isinstance(tensor_types_raw, (tuple, list)) or not tensor_types_raw:
+                raise ComputationalBackendError("backend profile must declare supported_tensor_types")
+            architectures = tuple(architectures_raw)
+            tensor_types = tuple(tensor_types_raw)
+            if (
+                any(type(name) is not str or not name for name in architectures)
+                or len(set(architectures)) != len(architectures)
+            ):
+                raise ComputationalBackendError("supported_architectures must contain unique non-empty names")
+            if (
+                any(type(name) is not str or not name for name in tensor_types)
+                or len(set(tensor_types)) != len(tensor_types)
+            ):
+                raise ComputationalBackendError("supported_tensor_types must contain unique non-empty names")
+            report = ground.admission_report(
+                supported_architectures=architectures,
+                supported_tensor_types=tensor_types,
+            )
+            if not report["admitted"]:
+                raise ComputationalBackendError(
+                    "GGUF representation is not admitted by this backend profile: "
+                    + "; ".join(report["reasons"])
+                )
+            ground_binding = {
+                "gguf_representation_digest": ground.descriptor_digest,
+                "supported_architectures": architectures,
+                "supported_tensor_types": tensor_types,
+            }
+            for key, value in ground_binding.items():
+                if configuration.get(key) != value:
+                    raise ComputationalBackendError(
+                        f"backend profile configuration must bind {key}={value!r}"
+                    )
 
             engine_path = self.engine_executable.resolve(strict=True)
             engine_digest = llm_asm_engine_digest(self.engine_executable)
@@ -348,6 +402,7 @@ class LlmAsmEngineAdapter:
             self._root = root
             self._model_path = model_path
             self._profile = profile
+            self._ground = ground
             self._process = process
             self._loaded = True
             self._broken = False
@@ -588,6 +643,9 @@ class LlmAsmEngineAdapter:
                     "schema": "mailcpu.llm-asm-generation.v1",
                     "engine_abi": "v1",
                     "model_component": self.model_component,
+                    "gguf_representation_digest": self._ground.descriptor_digest if self._ground else None,
+                    "model_architecture": self._ground.architecture if self._ground else None,
+                    "tensor_types": list(self._ground.known_tensor_types) if self._ground else [],
                     "gpu_index": self.gpu_index,
                     "prompt_tokens": prompt_tokens,
                     "cached_prompt_tokens": cached_tokens,
@@ -655,3 +713,4 @@ class LlmAsmEngineAdapter:
                 self._root = None
                 self._model_path = None
                 self._profile = None
+                self._ground = None

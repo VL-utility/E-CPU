@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 import platform
 import sys
@@ -29,6 +31,7 @@ from mailcpu.llm_asm_host import (
     llm_asm_engine_digest,
     validate_source_evidence,
 )
+from mailcpu.gguf_model_ground import GGUFRepresentationGround
 
 
 FAKE_ENGINE = r'''#!/usr/bin/env python3
@@ -106,7 +109,7 @@ def _source_evidence(data: bytes, source_id: str = "fixture:qwen-test"):
             "adapter": "llm-asm.source-ref",
             "adapter_version": "1",
             "hash_algorithm": "sha256",
-            "format_hint": "opaque",
+            "format_hint": "gguf-v3-by-magic",
         },
     }
     canonical = json.dumps(
@@ -121,10 +124,37 @@ def _source_evidence(data: bytes, source_id: str = "fixture:qwen-test"):
     }
 
 
+def _u32(value):
+    return struct.pack("<I", value)
+
+
+def _u64(value):
+    return struct.pack("<Q", value)
+
+
+def _gguf_string(data: bytes):
+    return _u64(len(data)) + data
+
+
+def _gguf_test_model(architecture="qwen3"):
+    """Minimal, directory-valid GGUF. It is not an executable language model."""
+    metadata = (
+        _gguf_string(b"general.architecture") + _u32(8) + _gguf_string(architecture.encode("ascii"))
+        + _gguf_string(b"general.alignment") + _u32(4) + _u32(32)
+    )
+    tensors = (
+        _gguf_string(b"model.norm.weight") + _u32(1) + _u64(4) + _u32(0) + _u64(0)
+        + _gguf_string(b"blk.0.attn_q.weight") + _u32(2) + _u64(32) + _u64(2) + _u32(8) + _u64(32)
+    )
+    header = b"GGUF" + _u32(3) + _u64(2) + _u64(2) + metadata + tensors
+    data_offset = (len(header) + 31) & ~31
+    return header + bytes(data_offset - len(header)) + bytes(128)
+
+
 def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0):
     root = tmp_path / "artifact"
     root.mkdir()
-    model_bytes = b"GGUF fixture bytes; the fake engine does not parse this"
+    model_bytes = _gguf_test_model()
     (root / "model.gguf").write_bytes(model_bytes)
     source_evidence = _source_evidence(model_bytes)
     engine = tmp_path / "fake-llm-engine"
@@ -141,6 +171,12 @@ def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0
             "source_evidence": source_evidence,
         },
     )
+    component = next(item for item in manifest.components if item.path == "model.gguf")
+    ground = GGUFRepresentationGround.from_file(
+        root / "model.gguf",
+        expected_content_digest=component.content_digest,
+        expected_size_bytes=component.size_bytes,
+    )
     profile = ComputationalBackendProfile(
         backend_id="llm.asm.sm86.test",
         implementation_id=IMPLEMENTATION_ID,
@@ -154,6 +190,9 @@ def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0
             "engine_abi": "v1",
             "adapter_digest": llm_asm_adapter_digest(),
             "model_component": "model.gguf",
+            "gguf_representation_digest": ground.descriptor_digest,
+            "supported_architectures": ("qwen3",),
+            "supported_tensor_types": ("F32", "Q8_0"),
             "gpu_index": 0,
             "timeout_seconds": timeout,
             "max_new_tokens": 16,
@@ -246,6 +285,94 @@ def test_engine_digest_is_the_executable_byte_identity(tmp_path):
     engine.write_bytes(b"fixture-engine")
     engine.chmod(0o755)
     assert llm_asm_engine_digest(engine) == hashlib.sha256(b"fixture-engine").hexdigest()
+
+
+def test_backend_profile_must_bind_the_exact_gguf_representation_digest(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["gguf_representation_digest"] = "0" * 64
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="gguf_representation_digest"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
+
+
+def test_backend_profile_must_declare_the_observed_architecture(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["supported_architectures"] = ("qwen35",)
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="architecture 'qwen3'"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
+
+
+def test_backend_profile_must_declare_every_observed_tensor_codec(tmp_path):
+    host, _, manifest, engine = _fixture(tmp_path)
+    configuration = dict(host.profile.configuration)
+    configuration["supported_tensor_types"] = ("F32",)
+    bad_profile = replace(host.profile, configuration=configuration)
+    adapter = LlmAsmEngineAdapter(
+        engine_executable=engine,
+        model_component="model.gguf",
+        gpu_index=0,
+        timeout_seconds=2.0,
+        max_new_tokens=16,
+    )
+    with pytest.raises(ComputationalBackendError, match="does not declare tensor types: Q8_0"):
+        adapter.load(manifest, tmp_path / "artifact", bad_profile)
+    host.unload()
+
+
+def test_runnable_example_binds_representation_ground_and_emits_receipt(tmp_path):
+    root = tmp_path / "example-artifact"
+    root.mkdir()
+    model = _gguf_test_model()
+    (root / "model.gguf").write_bytes(model)
+    evidence = tmp_path / "model.source-evidence.json"
+    evidence.write_text(json.dumps(_source_evidence(model)), encoding="utf-8")
+    engine = tmp_path / "example-engine"
+    engine.write_text(FAKE_ENGINE, encoding="utf-8")
+    engine.chmod(0o755)
+    example = Path(__file__).resolve().parents[1] / "examples" / "llm_asm_ground_host.py"
+    completed = subprocess.run(
+        [
+            sys.executable, str(example),
+            "--engine", str(engine),
+            "--artifact-root", str(root),
+            "--model-component", "model.gguf",
+            "--source-evidence-json", str(evidence),
+            "--supports-architecture", "qwen3",
+            "--supports-tensor-type", "F32",
+            "--supports-tensor-type", "Q8_0",
+            "--prompt", "hello model",
+            "--max-new-tokens", "3",
+            "--max-backend-tokens", "16",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=8,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    result = json.loads(completed.stdout)
+    assert result["gguf_representation_ground"]["architecture"] == "qwen3"
+    assert result["gguf_representation_ground"]["backend_admission"]["admitted"] is True
+    assert result["output"]["text"] == "hello world"
+    assert result["receipt"]["status"] == "EXECUTED"
 
 
 def test_resident_engine_generates_and_returns_ecpu_receipt(tmp_path):

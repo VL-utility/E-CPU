@@ -815,6 +815,10 @@ from .computational_host import (
     verify_computational_artifact_directory,
 )
 
+from .gguf_model_ground import (
+    GGUFGroundRefused,
+    GGUFRepresentationGround,
+)
 from .llm_asm_host import (
     LlmAsmEngineAdapter,
     llm_asm_adapter_digest,
@@ -1878,6 +1882,8 @@ __all__ = [
     "VGIPersistentSession",
     "vgi_signal8_session_backend_fingerprint",
     "LocalComputationalHost",
+    "GGUFGroundRefused",
+    "GGUFRepresentationGround",
     "LlmAsmEngineAdapter",
     "TransitComputationalHost",
     "llm_asm_adapter_digest",
