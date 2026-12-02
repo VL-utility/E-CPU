@@ -815,6 +815,13 @@ from .computational_host import (
     verify_computational_artifact_directory,
 )
 
+from .llm_asm_host import (
+    LlmAsmEngineAdapter,
+    llm_asm_adapter_digest,
+    llm_asm_engine_digest,
+    validate_source_evidence,
+)
+
 from .computational_session import (
     ComputationalSessionCheckpoint,
     ComputationalSessionConflictError,
@@ -1871,7 +1878,11 @@ __all__ = [
     "VGIPersistentSession",
     "vgi_signal8_session_backend_fingerprint",
     "LocalComputationalHost",
+    "LlmAsmEngineAdapter",
     "TransitComputationalHost",
+    "llm_asm_adapter_digest",
+    "llm_asm_engine_digest",
+    "validate_source_evidence",
     "admit_computational_artifact_directory",
     "build_computational_host_event",
     "make_computational_host_operator",
