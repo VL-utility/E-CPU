@@ -202,6 +202,29 @@ def test_qwen3_operator_role_ground_requires_hfg002_geometry_match(tmp_path):
     assert role_ground.evidence["outcome"] == "CONTRADICTED"
 
 
+def test_role_ground_identity_is_verified_against_immutable_evidence(tmp_path):
+    gguf = _ground(tmp_path / "qwen3.gguf", _gguf())
+    hf = _hf()
+    role_ground = Qwen3TensorRoleGround.build(gguf, hf)
+    assert len(role_ground.identity) == 64
+    assert role_ground.to_dict()["identity"] == role_ground.identity
+    with pytest.raises(Qwen3TensorRoleGroundRefused, match="identity"):
+        Qwen3TensorRoleGround(role_ground.evidence, "0" * 64)
+
+
+def test_role_ground_rejects_boolean_or_overflowing_hf_dimensions(tmp_path):
+    gguf = _ground(tmp_path / "qwen3.gguf", _gguf())
+    for field, value in (
+        ("hidden_size", True),
+        ("num_attention_heads", 1 << 63),
+        ("head_dim", (1 << 63) - 1),
+    ):
+        config = _qwen3_config()
+        config[field] = value
+        with pytest.raises(Qwen3TensorRoleGroundRefused):
+            Qwen3TensorRoleGround.build(gguf, _hf(config))
+
+
 def test_role_ground_rejects_non_qwen3_hfg_family(tmp_path):
     gguf = _ground(tmp_path / "qwen3.gguf", _gguf())
     config = _qwen3_config()
