@@ -13,8 +13,8 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import stat
-from typing import Any
 from types import MappingProxyType
+from typing import Any
 
 from .computational_host import (
     ComputationalArtifactManifest,
