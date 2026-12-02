@@ -829,6 +829,11 @@ from .packed_gguf_weight_ground import (
     PackedGGUFWeightSnapshot,
     PackedWeightGroundRefused,
 )
+from .qwen3_tensor_role_ground import (
+    Qwen3TensorRoleGround,
+    Qwen3TensorRoleGroundRefused,
+    TensorRoleObservation,
+)
 from .llm_asm_host import (
     LlmAsmEngineAdapter,
     llm_asm_adapter_digest,
@@ -1900,6 +1905,9 @@ __all__ = [
     "PackedGGUFTensorSpace",
     "PackedGGUFWeightSnapshot",
     "PackedWeightGroundRefused",
+    "Qwen3TensorRoleGround",
+    "Qwen3TensorRoleGroundRefused",
+    "TensorRoleObservation",
     "LlmAsmEngineAdapter",
     "TransitComputationalHost",
     "llm_asm_adapter_digest",
