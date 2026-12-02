@@ -22,9 +22,12 @@ A shard set is constructible only when:
 4. The shard sources have distinct content digests.
 5. GGUF version, byte order, alignment, architecture, and pinned codec
    registry provenance agree.
-6. Every selected metadata key shared by all shards has the same canonical
-   value, except split.no, which is expected to vary per file.
-7. Tensor names are unique across the complete model-wide namespace.
+6. Every selected scalar metadata key shared by all shards has the same
+   canonical value, except split.no, which is expected to vary per file.
+7. Selected ARRAY metadata is compared by element type and item count only.
+   File-relative offsets and encoded header lengths are retained in each
+   shard's own representation digest; array payload bytes are not compared.
+8. Tensor names are unique across the complete model-wide namespace.
 
 Inputs may arrive in any order. The composed identity sorts by declared shard
 index and binds each per-file representation digest, source digest, byte size,
@@ -68,3 +71,16 @@ The tests cover index completeness and uniqueness, order-independent
 identity, source binding, global tensor-name uniqueness, shared architecture
 and metadata compatibility, format agreement, safe rejection of unknown
 codecs, and explicit non-claims.
+
+## Shared metadata and array scope
+
+GGR-001 exposes `shared_selected_metadata` for downstream configuration
+crosswalks. Scalar values are identical across shards. ARRAY summaries preserve
+only the observed element type and count and always state
+`payload_verified = false` and `payload_bytes_compared = false`. The aggregate
+still binds the exact per-shard metadata coordinates through each underlying
+GGUF-001 representation descriptor.
+
+This allows physical header placement to vary without confusing file-relative
+coordinates with model-level equality. It does not assert that two arrays with
+the same type and count contain the same values.
