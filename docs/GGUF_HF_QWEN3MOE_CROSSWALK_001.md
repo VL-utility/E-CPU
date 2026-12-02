@@ -100,7 +100,7 @@ Any required missing field or mismatch raises GGUFSemanticCrosswalkRefused; it i
 
 ## 6. Next frontier
 
-The next step is a source-pinned Qwen3-MoE tensor-role crosswalk over GGUF tensor names, dimensions, packed types and alias relationships. It should map only roles whose full evidence is present, retain partial/unknown layers as unresolved, and bind directly to MWS-003's exact packed tensor objects. Then, and only then, should a codec-specific dequantization Ground be added with independent byte vectors and numerical reference checks.
+The first structural tensor-role layer is now implemented in [GGUF-HFG-002](GGUF_HF_QWEN3MOE_TENSOR_ROLES_001.md). It pins HFR source names/shapes to GGUF target names/shapes and the native Qwen3-MoE loader, including the per-expert gate/up slice plan. It still does not compare source/target weight values or perform dequantization. The next step is to connect each role record to MWS-003's exact packed tensor snapshot objects, then add codec-specific dequantization Grounds with independent byte vectors and numerical reference checks.
 
 The architecture-level chain is now explicit:
 
