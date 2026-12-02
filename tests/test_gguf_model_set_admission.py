@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 import struct
 from unittest.mock import Mock
@@ -11,7 +12,6 @@ import pytest
 from mailcpu.computational_host import (
     ComputationalArtifactComponent,
     ComputationalArtifactManifest,
-    ComputationalBackendError,
     ComputationalBackendProfile,
 )
 from mailcpu.gguf_hf_crosswalk import qwen3_gguf_shard_set_hf_crosswalk
@@ -128,7 +128,7 @@ def _gguf_bytes(
         tensor_records.append(record)
         payload_end = max(
             payload_end,
-            tensor_offset + 4 * __import__("math").prod(dimensions),
+            tensor_offset + 4 * math.prod(dimensions),
         )
 
     header = b"GGUF" + _u32(3) + _u64(len(tensors)) + _u64(len(metadata))
