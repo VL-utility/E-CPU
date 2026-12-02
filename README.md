@@ -39,6 +39,7 @@ unsupported meaning.
 
 **Qwen3-MoE GGUF/HFG crosswalk (GGUF-HFG-001):** [Source-pinned configuration correspondence](docs/GGUF_HF_QWEN3MOE_CROSSWALK_001.md) compares the observed GGUF Qwen3-MoE metadata against the existing HFG profile using a pinned llama.cpp conversion mapping. It refuses missing or mismatched fields, binds an optional packed MWS-003 parameter-space digest, and explicitly leaves tokenizer semantics, tensor roles, router execution, dequantization and numerical qualification unresolved.
 
+
 ## Intention forms the E-CPU
 
 **An intention specifies the desired observation; the Ground determines which computational distinctions must be preserved; eligible observer-hosts and communication paths realize the resulting operation.** A processor is one possible realization of this relation. Its computational identity is defined by the admitted mathematical description, independently of a particular process or route.
