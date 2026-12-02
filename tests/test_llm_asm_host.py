@@ -205,6 +205,18 @@ def test_structural_vision_source_ref_is_verified_and_bound_to_model_bytes(tmp_p
         host.unload()
 
 
+def test_source_ref_cannot_bind_another_model_component(tmp_path):
+    host, _, manifest, _ = _fixture(tmp_path)
+    evidence = manifest.metadata["source_evidence"]
+    with pytest.raises(ComputationalBackendError, match="content digest differs"):
+        validate_source_evidence(
+            evidence,
+            expected_content_digest=hashlib.sha256(b"different model").hexdigest(),
+            expected_size_bytes=evidence["source_ref"]["locator"]["byte_length"],
+        )
+    host.unload()
+
+
 def test_invalid_source_ref_digest_refuses_host_loading(tmp_path):
     host, adapter, manifest, _ = _fixture(tmp_path)
     metadata = dict(manifest.metadata)
