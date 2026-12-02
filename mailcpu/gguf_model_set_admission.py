@@ -43,6 +43,22 @@ class GGUFModelSetAdmissionRefused(ComputationalBackendError):
     """A multi-file GGUF artifact does not meet the explicit model-set contract."""
 
 
+def _freeze_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json(item) for item in value)
+    return value
+
+
+def _plain_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _plain_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class ModelShardComponent:
     """One manifest component paired with its expected GGUF split index."""
@@ -108,7 +124,7 @@ class GGUFModelSetPreflight:
             "gguf_shard_set": self.shard_set.to_dict(),
             "qwen3_geometry_crosswalk": self.qwen3_crosswalk.to_dict(),
             "qwen3_tensor_roles": self.qwen3_roles.to_dict(),
-            "backend_admission": dict(self.backend_admission),
+            "backend_admission": _plain_json(self.backend_admission),
             "claims": {
                 "artifact_component_bytes_verified": True,
                 "complete_unique_shard_set": True,
@@ -280,9 +296,13 @@ def admit_dense_qwen3_model_set(
             )
     evidence_map = manifest_evidence_map
     if evidence_map is not None:
-        if not isinstance(evidence_map, Mapping) or set(evidence_map) != set(paths):
+        if (
+            not isinstance(evidence_map, Mapping)
+            or set(evidence_map) != set(paths)
+            or any(not isinstance(value, Mapping) for value in evidence_map.values())
+        ):
             raise GGUFModelSetAdmissionRefused(
-                "source_evidence_by_component must bind exactly the selected shard paths"
+                "source_evidence_by_component must bind a SourceRef wrapper for exactly each selected shard path"
             )
 
     # Validate optional per-shard SourceRefs through the canonical single-file
@@ -398,5 +418,5 @@ def admit_dense_qwen3_model_set(
         shard_set=shard_set,
         qwen3_crosswalk=crosswalk,
         qwen3_roles=roles,
-        backend_admission=MappingProxyType(dict(report)),
+        backend_admission=_freeze_json(report),
     )
