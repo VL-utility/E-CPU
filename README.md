@@ -39,6 +39,8 @@ unsupported meaning.
 
 **Qwen3 GGUF ↔ HF crosswalk (HFG-002):** [Compare a GGUF representation against a pinned HF Model Ground](docs/GGUF_HF_QWEN3_CROSSWALK_HFG002.md) with explicit field relations, contradictions, and unobservable values. The first profile covers dense Qwen3 only; a geometry match is not operator, weight, tokenizer, or numerical equivalence.
 
+**Qwen3 structural crosswalk (HFG-002):** [Compare GGUF representation with a pinned HF Model Ground](docs/GGUF_HF_QWEN3_CROSSWALK_HFG002.md). The first dense-Qwen3 profile reports field-level matches, contradictions and unobservable values; geometry match is not semantic operator or numerical equivalence.
+
 ## Intention forms the E-CPU
 
 **An intention specifies the desired observation; the Ground determines which computational distinctions must be preserved; eligible observer-hosts and communication paths realize the resulting operation.** A processor is one possible realization of this relation. Its computational identity is defined by the admitted mathematical description, independently of a particular process or route.
