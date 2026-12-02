@@ -10,11 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
-import math
 import os
 from pathlib import Path, PurePosixPath
 import stat
 from typing import Any
+from types import MappingProxyType
 
 from .computational_host import (
     ComputationalArtifactManifest,
@@ -272,9 +272,13 @@ def admit_dense_qwen3_model_set(
             "multi-file manifests must not use one source_evidence record; "
             "use source_evidence_by_component"
         )
-    evidence_map = source_evidence_by_component
-    if evidence_map is None:
-        evidence_map = manifest.metadata.get("source_evidence_by_component")
+    manifest_evidence_map = manifest.metadata.get("source_evidence_by_component")
+    if source_evidence_by_component is not None:
+        if manifest_evidence_map is None or dict(source_evidence_by_component) != dict(manifest_evidence_map):
+            raise GGUFModelSetAdmissionRefused(
+                "per-component SourceRefs must be identical to the records bound inside the artifact manifest"
+            )
+    evidence_map = manifest_evidence_map
     if evidence_map is not None:
         if not isinstance(evidence_map, Mapping) or set(evidence_map) != set(paths):
             raise GGUFModelSetAdmissionRefused(
@@ -394,5 +398,5 @@ def admit_dense_qwen3_model_set(
         shard_set=shard_set,
         qwen3_crosswalk=crosswalk,
         qwen3_roles=roles,
-        backend_admission=report,
+        backend_admission=MappingProxyType(dict(report)),
     )
