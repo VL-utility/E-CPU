@@ -212,6 +212,20 @@ _META_NAMES = {
     6: "FLOAT32", 7: "BOOL", 8: "STRING", 9: "ARRAY", 10: "UINT64",
     11: "INT64", 12: "FLOAT64",
 }
+_QWEN3_INTEGER_KEYS = {
+    "qwen3.block_count",
+    "qwen3.context_length",
+    "qwen3.embedding_length",
+    "qwen3.feed_forward_length",
+    "qwen3.attention.head_count",
+    "qwen3.attention.head_count_kv",
+    "qwen3.attention.key_length",
+    "qwen3.attention.value_length",
+}
+_QWEN3_FLOAT_KEYS = {
+    "qwen3.attention.layer_norm_rms_epsilon",
+    "qwen3.rope.freq_base",
+}
 _QWEN3_MOE_INTEGER_KEYS = {
     "qwen3moe.block_count",
     "qwen3moe.context_length",
@@ -241,9 +255,9 @@ _SELECTED_STRING_KEYS = {
 }
 _SELECTED_INTEGER_KEYS = {
     "general.alignment", "split.no", "split.count", "general.file_type",
-    "general.quantization_version", *_QWEN3_MOE_INTEGER_KEYS,
+    "general.quantization_version", *_QWEN3_INTEGER_KEYS, *_QWEN3_MOE_INTEGER_KEYS,
 }
-_SELECTED_FLOAT_KEYS = _QWEN3_MOE_FLOAT_KEYS
+_SELECTED_FLOAT_KEYS = _QWEN3_FLOAT_KEYS | _QWEN3_MOE_FLOAT_KEYS
 _SELECTED_BOOL_KEYS = _QWEN3_MOE_BOOL_KEYS
 _SELECTED_ARRAY_KEYS = {
     "tokenizer.ggml.tokens", "tokenizer.ggml.merges", "tokenizer.ggml.token_type",
