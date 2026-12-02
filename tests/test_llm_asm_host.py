@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from mailcpu.llm_asm_host import (
     LlmAsmEngineAdapter,
     llm_asm_adapter_digest,
     llm_asm_engine_digest,
+    validate_source_evidence,
 )
 
 
@@ -83,10 +85,41 @@ while True:
 '''
 
 
+def _source_evidence(data: bytes, source_id: str = "fixture:qwen-test"):
+    """Construct the Structural-Vision SourceRef v1 wire record used by llm.asm preflight."""
+    content_digest = hashlib.sha256(data).hexdigest()
+    record = {
+        "schema": "structural-vision.source-ref.v1",
+        "source_id": source_id,
+        "revision": f"sha256:{content_digest}",
+        "content_digest": content_digest,
+        "scope": "complete-object",
+        "locator": {"path": "/fixture/model.gguf", "byte_length": len(data)},
+        "provenance": {
+            "adapter": "llm-asm.source-ref",
+            "adapter_version": "1",
+            "hash_algorithm": "sha256",
+            "format_hint": "opaque",
+        },
+    }
+    canonical = json.dumps(
+        record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    return {
+        "schema": "llm-asm.source-evidence.v1",
+        "source_ref": record,
+        "source_ref_digest": hashlib.sha256(
+            b"structural-vision.source-ref.v1\x00" + canonical
+        ).hexdigest(),
+    }
+
+
 def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0):
     root = tmp_path / "artifact"
     root.mkdir()
-    (root / "model.gguf").write_bytes(b"GGUF fixture bytes; the fake engine does not parse this")
+    model_bytes = b"GGUF fixture bytes; the fake engine does not parse this"
+    (root / "model.gguf").write_bytes(model_bytes)
+    source_evidence = _source_evidence(model_bytes)
     engine = tmp_path / "fake-llm-engine"
     engine.write_text(FAKE_ENGINE, encoding="utf-8")
     engine.chmod(0o755)
@@ -95,7 +128,11 @@ def _fixture(tmp_path: Path, *, deterministic: bool = True, timeout: float = 2.0
         root,
         artifact_id="model:test@1",
         artifact_kind="llm-model",
-        metadata={"architecture": "test-fixture", "model_component": "model.gguf"},
+        metadata={
+            "architecture": "test-fixture",
+            "model_component": "model.gguf",
+            "source_evidence": source_evidence,
+        },
     )
     profile = ComputationalBackendProfile(
         backend_id="llm.asm.sm86.test",
@@ -143,6 +180,46 @@ def _request(manifest, *, prompt="hello model", request_id="request-1", workload
         logical_time=19,
         workload_id=workload_id,
     )
+
+
+def test_structural_vision_source_ref_is_verified_and_bound_to_model_bytes(tmp_path):
+    host, _, manifest, _ = _fixture(tmp_path)
+    record = manifest.metadata["source_evidence"]["source_ref"]
+    assert record["schema"] == "structural-vision.source-ref.v1"
+    assert validate_source_evidence(
+        manifest.metadata["source_evidence"],
+        expected_content_digest=record["content_digest"],
+        expected_size_bytes=record["locator"]["byte_length"],
+    ) == manifest.metadata["source_evidence"]["source_ref_digest"]
+    try:
+        execution = host.execute(_request(manifest))
+        assert execution.receipt.artifact_manifest_digest == manifest.manifest_digest
+    finally:
+        host.unload()
+
+
+def test_invalid_source_ref_digest_refuses_host_loading(tmp_path):
+    host, adapter, manifest, _ = _fixture(tmp_path)
+    metadata = dict(manifest.metadata)
+    evidence = dict(metadata["source_evidence"])
+    evidence["source_ref_digest"] = "0" * 64
+    metadata["source_evidence"] = evidence
+    bad_manifest = admit_computational_artifact_directory(
+        tmp_path / "artifact",
+        artifact_id="model:test@1",
+        artifact_kind="llm-model",
+        metadata=metadata,
+    )
+    bad_host = LocalComputationalHost(
+        host_id="host-invalid-source",
+        manifest=bad_manifest,
+        artifact_root=tmp_path / "artifact",
+        profile=host.profile,
+        adapter=adapter,
+    )
+    with pytest.raises(ComputationalBackendError, match="backend adapter failed to load"):
+        bad_host.load()
+    bad_host.unload()
 
 
 def test_engine_digest_is_the_executable_byte_identity(tmp_path):
@@ -259,6 +336,7 @@ def test_toolchain_digest_must_match_backend_profile(tmp_path):
         runtime_versions={"engine_abi": "1"},
         configuration={
             "engine_abi": "v1",
+            "adapter_digest": llm_asm_adapter_digest(),
             "model_component": "model.gguf",
             "gpu_index": 0,
             "timeout_seconds": 2.0,
