@@ -1,0 +1,168 @@
+"""Run llm.asm as a resident E-CPU computational realizer.
+
+Example:
+    python examples/llm_asm_ground_host.py \
+      --engine /opt/llm.asm/00-engine/bin/qwen35 \
+      --artifact-root /models/qwen35 \
+      --model-component model.gguf \
+      --prompt "Explain this state transition." \
+      --max-new-tokens 64
+
+A source-evidence wrapper produced by llm.asm's SourceRef preflight may be
+attached with --source-evidence-json. It is content provenance, not a signature.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import platform
+import sys
+
+from mailcpu import (
+    ComputationalBackendProfile,
+    ComputationalHostRequest,
+    LlmAsmEngineAdapter,
+    LocalComputationalHost,
+    admit_computational_artifact_directory,
+    llm_asm_adapter_digest,
+    llm_asm_engine_digest,
+)
+from mailcpu.llm_asm_host import IMPLEMENTATION_ID
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument("--engine", required=True, type=Path, help="static llm.asm Engine ABI v1 Linux executable")
+    result.add_argument("--artifact-root", required=True, type=Path, help="directory containing the admitted model file")
+    result.add_argument("--model-component", required=True, help="model path relative to --artifact-root")
+    result.add_argument("--source-evidence-json", type=Path, help="optional Structural-Vision SourceRef v1 wrapper")
+    result.add_argument("--artifact-id", default="llm-asm:model@1")
+    result.add_argument("--host-id", default="host-llm-asm-local")
+    result.add_argument("--workload-id", default="llm-asm-session-1")
+    result.add_argument("--request-id", default="llm-asm-request-1")
+    result.add_argument("--logical-time", type=int, default=0, help="caller-supplied E-CPU logical coordinate; not wall time")
+    result.add_argument("--gpu", type=int, default=0)
+    result.add_argument("--device", default="nvidia-sm86", help="declared backend device profile, not hardware attestation")
+    result.add_argument("--timeout-seconds", type=float, default=120.0)
+    result.add_argument("--max-new-tokens", type=int, default=64)
+    result.add_argument("--max-backend-tokens", type=int, default=4096)
+    result.add_argument("--temperature", type=float, default=0.0)
+    result.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="declare replay-safe only after independent repeated-run qualification for this exact engine/model/device profile",
+    )
+    result.add_argument("--prompt", required=True, help="already-rendered UTF-8 prompt; no chat template is inferred")
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    if not 1 <= args.max_new_tokens <= args.max_backend_tokens <= 4096:
+        parser().error("require 1 <= --max-new-tokens <= --max-backend-tokens <= 4096")
+    if args.deterministic and args.temperature != 0:
+        parser().error("--deterministic requires --temperature 0")
+    if args.logical_time < 0:
+        parser().error("--logical-time must be non-negative")
+
+    try:
+        source_evidence = None
+        if args.source_evidence_json is not None:
+            with args.source_evidence_json.open("r", encoding="utf-8") as stream:
+                source_evidence = json.load(stream)
+
+        metadata = {
+            "model_component": args.model_component,
+            "engine_abi": "v1",
+        }
+        if source_evidence is not None:
+            metadata["source_evidence"] = source_evidence
+
+        manifest = admit_computational_artifact_directory(
+            args.artifact_root,
+            artifact_id=args.artifact_id,
+            artifact_kind="llm-model",
+            metadata=metadata,
+        )
+        engine_digest = llm_asm_engine_digest(args.engine)
+        adapter_digest = llm_asm_adapter_digest()
+
+        profile = ComputationalBackendProfile(
+            backend_id=f"llm.asm.{args.device}",
+            implementation_id=IMPLEMENTATION_ID,
+            implementation_digest=engine_digest,
+            deterministic=args.deterministic,
+            effect_mode="pure",
+            device=args.device,
+            substrates=("gpu",),
+            runtime_versions={
+                "engine_abi": "1",
+                "python": platform.python_version(),
+            },
+            configuration={
+                "engine_abi": "v1",
+                "adapter_digest": adapter_digest,
+                "model_component": args.model_component,
+                "gpu_index": args.gpu,
+                "timeout_seconds": args.timeout_seconds,
+                "max_new_tokens": args.max_backend_tokens,
+            },
+            max_input_bytes=200_000,
+            max_output_bytes=18 * 1024 * 1024,
+        )
+        adapter = LlmAsmEngineAdapter(
+            engine_executable=args.engine,
+            model_component=args.model_component,
+            gpu_index=args.gpu,
+            timeout_seconds=args.timeout_seconds,
+            max_new_tokens=args.max_backend_tokens,
+        )
+        host = LocalComputationalHost(
+            host_id=args.host_id,
+            manifest=manifest,
+            artifact_root=args.artifact_root,
+            profile=profile,
+            adapter=adapter,
+        )
+        request = ComputationalHostRequest(
+            request_id=args.request_id,
+            artifact_manifest_digest=manifest.manifest_digest,
+            operation="generate",
+            input_value={
+                "prompt": args.prompt,
+                "max_new_tokens": args.max_new_tokens,
+                "temperature": args.temperature,
+            },
+            logical_time=args.logical_time,
+            workload_id=args.workload_id,
+        )
+        try:
+            execution = host.execute(request)
+        finally:
+            host.unload()
+
+        print(json.dumps({
+            "artifact_manifest_digest": manifest.manifest_digest,
+            "backend_fingerprint": profile.fingerprint,
+            "output": execution.output,
+            "receipt": execution.receipt.to_dict(),
+            "elapsed_ns": execution.elapsed_ns,
+            "evidence_scope": (
+                "declared-deterministic-profile"
+                if args.deterministic
+                else "single-execution-observation; determinism-not-claimed"
+            ),
+            "limitations": [
+                "EXECUTED receipt is not a durable commit or model-correctness proof",
+                "engine K/V and recurrent state are not checkpointed or migrated",
+            ],
+        }, ensure_ascii=False, sort_keys=True, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"llm.asm E-CPU host: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
