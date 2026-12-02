@@ -241,6 +241,39 @@ def test_absent_expert_weights_norm_remains_explicitly_unresolved(tmp_path):
     )
 
 
+def test_crosswalk_correspondence_records_are_immutable_after_identity(tmp_path):
+    data = _qwen3moe_gguf(hidden_activation="silu", expert_weights_norm=True)
+    crosswalk = Qwen3MoEGGUFHFCrosswalk.from_grounds(
+        _ground(tmp_path / "immutable.gguf", data),
+        _hfg(),
+    )
+    identity = crosswalk.identity
+    with pytest.raises(TypeError):
+        crosswalk.correspondences[0]["observed_value"] = -1
+    assert crosswalk.identity == identity
+
+
+def test_crosswalk_rejects_float_metadata_that_exceeds_f32_rounding_tolerance(tmp_path):
+    data = _qwen3moe_gguf(rope_theta=1_000_000.5)
+    with pytest.raises(GGUFSemanticCrosswalkRefused, match="configuration mismatch"):
+        Qwen3MoEGGUFHFCrosswalk.from_grounds(
+            _ground(tmp_path / "rope-mismatch.gguf", data),
+            _hfg(),
+        )
+
+
+def test_selected_gguf_float_metadata_refuses_non_finite_values(tmp_path):
+    data = _qwen3moe_gguf(rms_epsilon=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        _ground(tmp_path / "nan.gguf", data)
+
+
+def test_selected_gguf_boolean_metadata_refuses_non_boolean_encodings(tmp_path):
+    data = _qwen3moe_gguf(expert_weights_norm=2)
+    with pytest.raises(ValueError, match="exactly 0 or 1"):
+        _ground(tmp_path / "invalid-bool.gguf", data)
+
+
 def test_crosswalk_refuses_architecture_aliases_without_exact_qwen3moe_identity(tmp_path):
     data = _qwen3moe_gguf(architecture="qwen3")
     with pytest.raises(GGUFSemanticCrosswalkRefused, match="architecture"):
