@@ -160,3 +160,5 @@ print(descriptor["unmapped_gguf_tensor_names"])
 ~~~
 
 A missing required tensor or any name/shape/extent mismatch raises GGUFTensorRoleCrosswalkRefused. The crosswalk never fills a missing tensor with a zero array or a guessed alias.
+
+An optional MWS-003 PackedGGUFWeightSnapshot may be supplied. It must bind the same representation and source digests. Each mapped target then records its exact packed object content digest, and the role Ground identity binds the snapshot identity. This is byte-object identity only: it does not compare the GGUF object to the source HFR payload.
