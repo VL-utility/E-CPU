@@ -68,6 +68,12 @@ def _qwen3moe_gguf(
         ("qwen3moe.rope.freq_base", 6, _f32(rope_theta)),
         ("tokenizer.ggml.tokens", 9, _token_array(tuple(f"tok{i}".encode() for i in range(vocabulary_count)))),
     ]
+    if expert_weights_norm is not None:
+        values.append((
+            "qwen3moe.expert_weights_norm",
+            7,
+            bytes([int(expert_weights_norm)]),
+        ))
     if omit is not None:
         values = [entry for entry in values if entry[0] != omit]
 
@@ -171,6 +177,41 @@ def test_qwen3moe_crosswalk_accepts_float32_rounding_with_explicit_tolerance(tmp
     floats = [item for item in crosswalk.correspondences if item["comparison"] == "bounded-float"]
     assert len(floats) == 2
     assert all(item["absolute_difference"] <= item["absolute_tolerance"] for item in floats)
+
+
+def test_optional_expert_weights_norm_metadata_is_compared_when_present(tmp_path):
+    data = _qwen3moe_gguf(expert_weights_norm=True)
+    crosswalk = Qwen3MoEGGUFHFCrosswalk.from_grounds(
+        _ground(tmp_path / "normalized.gguf", data),
+        _hfg(),
+    )
+    assert any(
+        item["hfg_configuration_key"] == "norm_topk_prob"
+        for item in crosswalk.correspondences
+    )
+    assert not any(
+        "norm_topk_prob" in item
+        for item in crosswalk.to_dict()["unresolved_semantics"]
+    )
+
+    wrong = _qwen3moe_gguf(expert_weights_norm=False)
+    with pytest.raises(GGUFSemanticCrosswalkRefused, match="expert_weights_norm"):
+        Qwen3MoEGGUFHFCrosswalk.from_grounds(
+            _ground(tmp_path / "not-normalized.gguf", wrong),
+            _hfg(),
+        )
+
+
+def test_absent_expert_weights_norm_remains_explicitly_unresolved(tmp_path):
+    data = _qwen3moe_gguf()
+    crosswalk = Qwen3MoEGGUFHFCrosswalk.from_grounds(
+        _ground(tmp_path / "no-norm-policy.gguf", data),
+        _hfg(),
+    )
+    assert any(
+        "norm_topk_prob" in item
+        for item in crosswalk.to_dict()["unresolved_semantics"]
+    )
 
 
 def test_crosswalk_refuses_architecture_aliases_without_exact_qwen3moe_identity(tmp_path):
