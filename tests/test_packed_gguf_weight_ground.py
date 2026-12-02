@@ -12,6 +12,7 @@ from mailcpu.gguf_model_ground import (
     GGUFGroundRefused,
     GGUFRepresentationGround,
 )
+from mailcpu.computational_objects import ComputationalObjectStore
 from mailcpu.packed_gguf_weight_ground import (
     PackedGGUFParameterSpace,
     PackedGGUFWeightSnapshot,
@@ -33,37 +34,35 @@ class ObjectManifest:
         }
 
 
-class MemoryObjectStore:
-    """Small content-addressed fixture implementing the E-CPU object-store surface."""
+class MemoryPages:
+    """Small page backing for the real E-CPU ComputationalObjectStore."""
+
+    page_size = 256
 
     def __init__(self):
-        self.objects = {}
+        self.pages = {}
+
+    def put_page(self, page):
+        digest = hashlib.sha256(page).hexdigest()
+        self.pages[digest] = page
+        return digest
+
+    def get_page(self, digest):
+        return self.pages[digest]
+
+
+class MemoryObjectStore:
+    def __init__(self):
+        self.store = ComputationalObjectStore(MemoryPages(), chunk_size=256)
 
     def put_stream(self, stream, size_bytes):
-        if type(size_bytes) is not int or size_bytes < 0:
-            raise ValueError("bad stream size")
-        data = stream.read(size_bytes)
-        if len(data) != size_bytes:
-            raise ValueError("short stream")
-        digest = hashlib.sha256(data).hexdigest()
-        self.objects[digest] = data
-        return ObjectManifest(
-            size_bytes=len(data),
-            content_digest=digest,
-            manifest_digest=hashlib.sha256(b"fixture-manifest\x00" + bytes.fromhex(digest)).hexdigest(),
-        )
+        return self.store.put_stream(stream, size_bytes)
 
     def read_range(self, manifest, offset, length):
-        data = self.objects[manifest.content_digest]
-        return data[offset:offset + length]
+        return self.store.read_range(manifest, offset, length)
 
     def verify(self, manifest):
-        data = self.objects.get(manifest.content_digest)
-        return (
-            data is not None
-            and len(data) == manifest.size_bytes
-            and hashlib.sha256(data).hexdigest() == manifest.content_digest
-        )
+        return self.store.verify(manifest)
 
 
 def _u32(value):
