@@ -206,6 +206,20 @@ def test_packed_parameter_space_uses_verified_gguf_block_geometry(tmp_path):
     assert len(space.digest) == 64
 
 
+def test_packed_parameter_space_rejects_forged_alias_and_boolean_dimensions(tmp_path):
+    data = _gguf()
+    ground = _representation(tmp_path / "model.gguf", data)
+    space = PackedGGUFParameterSpace.from_representation(ground)
+    tensor = space.tensor("blk.0.attn_q.weight")
+
+    with pytest.raises(PackedWeightGroundRefused, match="dimensions"):
+        replace(tensor, dimensions_ggml_order=(True, 2))
+
+    forged_alias = replace(tensor, name="alias.weight", alias_of="missing.weight")
+    with pytest.raises(PackedWeightGroundRefused, match="alias target"):
+        replace(space, tensors=tuple(sorted((*space.tensors, forged_alias), key=lambda item: item.name)))
+
+
 def test_ingest_streams_exact_packed_tensor_payloads_into_ecpu_objects(tmp_path):
     data = _gguf()
     path = tmp_path / "model.gguf"
