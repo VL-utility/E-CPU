@@ -55,7 +55,7 @@ Build the Linux engines in the llm.asm-vl checkout:
 make -C 00-engine linux-engine
 ~~~
 
-Choose the resident executable matching the model family (for example, qwen35 for Qwen3.5, or asm-llm-gpu for the dense families supported by that backend). The model must be a complete local single-file artifact supported by that executable. Check the file with the engine's CPU inspector before admission:
+Choose the resident executable matching the model family (for example, qwen35 for Qwen3.5, or asm-llm-gpu for the dense families supported by that backend). The current E-CPU adapter accepts **single-file GGUF v2/v3 only**; ASMBIN and split-shard models are not yet admitted by this path. Check the file with the engine's CPU inspector:
 
 ~~~sh
 00-engine/bin/llm-asm inspect /models/model.gguf
@@ -69,28 +69,42 @@ python 00-engine/tools/source_ref.py /path/to/model.gguf --source-id model:qwen3
 
 The E-CPU adapter verifies that this SourceRef has the expected schema, its domain-separated digest matches, its scope is complete-object, and its SHA-256/byte length match the admitted model component. This is a content/provenance record, not origin authentication. The evidence can be attached to the composite manifest metadata under source_evidence; E-CPU's composite manifest then binds it along with the artifact files.
 
-Run the complete example from an E-CPU checkout:
+Run the complete example from an E-CPU checkout. The capability flags are **declarations by the operator for the exact backend build**, not inferred by filename and not automatically certified by this tool:
 
 ~~~sh
-python examples/llm_asm_ground_host.py --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 --artifact-root /models/admitted-qwen35 --model-component model.gguf --source-evidence-json /models/model.source-evidence.json --prompt 'Explain the state transition.' --max-new-tokens 64
+python examples/llm_asm_ground_host.py --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 --artifact-root /models/admitted-qwen35 --model-component model.gguf --source-evidence-json /models/model.source-evidence.json --supports-architecture qwen35moe --supports-tensor-type F32 --supports-tensor-type Q8_0 --prompt 'Explain the state transition.' --max-new-tokens 64
 ~~~
 
-The example prints the output, E-CPU receipt, and local elapsed-time observation. It unloads the resident process in a finally block.
+The declared architecture and tensor codecs must match the actual backend's supported range. An admission report only checks that the declaration covers the observed representation; it does not prove that the binary implements the required kernels or numerics. The example prints the output, E-CPU receipt, representation descriptor and local elapsed-time observation. It unloads the resident process in a finally block.
 
 ## 4. Backend profile and evidence
 
 A profile binds:
 - implementation_digest: SHA-256 of the exact engine executable;
 - configuration.adapter_digest: SHA-256 of the E-CPU adapter source;
+- configuration.gguf_representation_digest: the descriptor digest of this exact model file's parsed representation;
+- configuration.supported_architectures: explicit architecture names the backend operator declares it supports;
+- configuration.supported_tensor_types: explicit GGML codec names the backend operator declares it supports;
 - Engine ABI version, model component path, GPU index, timeout, and maximum generated tokens;
 - declared substrate/device and maximum JSON input/output byte lengths;
 - explicit deterministic and effect-mode declarations.
+
+Before launch, the adapter:
+1. verifies the model bytes against the E-CPU artifact manifest and checks optional Structural-Vision SourceRef v1;
+2. parses the bounded GGUF v2/v3 header, metadata and tensor directory;
+3. checks tensor block geometry, aligned offsets, known byte extents, aliases, overlaps and file bounds;
+4. evaluates the observed architecture and codec set against the profile declarations;
+5. requires the profile to bind the exact representation digest and those capability declarations.
+
+The parser and codec registry are specified in [GGUF-001 — GGUF representation Ground](GGUF_REPRESENTATION_GGF001.md). It is deliberately metadata-only: it does not dequantize weight blocks, decode tokenizer arrays into token semantics, prove architecture metadata relationships, or execute neural operators. Unknown/retired types remain opaque and are refused for execution.
+
+The supported architecture/type lists are **backend declarations**, not automatically proven capabilities. The profile fingerprint makes the declaration auditable; it does not prove that the executable implements every listed kernel correctly. Qualification still requires independent numerical and real-device tests for the precise model, type, precision, architecture, executable and GPU.
 
 The deterministic flag is a claim to be qualified by a real model/device test, not inferred merely because temperature is zero. It must remain false until repeated executions under the declared profile produce the same observation and the numerical path has been characterized. A nondeterministic profile can be called through LocalComputationalHost; it is not admitted by the current replay-safe Virtual Layer operator factory. Do not mark sampling as replay-safe by setting a flag.
 
 The adapter is intentionally conservative:
 - Linux x86-64 only;
-- one complete model component, not a split-shard resolver;
+- one complete GGUF model component, not an ASMBIN adapter or split-shard resolver;
 - one resident engine process is bound to one E-CPU workload_id;
 - one serialized generation operation at a time;
 - maximum prompt, token, output, and wall-time bounds;
