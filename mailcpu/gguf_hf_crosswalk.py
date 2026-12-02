@@ -272,7 +272,7 @@ class Qwen3GGUFShardSetHFCrosswalk:
             raise GGUFHFCrosswalkRefused("shard-set crosswalk evidence must be a mapping")
         canonical = _canonical(dict(self.evidence))
         expected = hashlib.sha256(
-            SHARD_SET_SCHEMA.encode("utf-8") + b"\\x00" + canonical
+            SHARD_SET_SCHEMA.encode("utf-8") + b"\x00" + canonical
         ).hexdigest()
         if _sha256(self.identity, "shard-set crosswalk identity") != expected:
             raise GGUFHFCrosswalkRefused(
@@ -443,6 +443,6 @@ def qwen3_gguf_shard_set_hf_crosswalk(
         },
     }
     identity = hashlib.sha256(
-        SHARD_SET_SCHEMA.encode("utf-8") + b"\\x00" + _canonical(evidence)
+        SHARD_SET_SCHEMA.encode("utf-8") + b"\x00" + _canonical(evidence)
     ).hexdigest()
     return Qwen3GGUFShardSetHFCrosswalk(evidence, identity)
