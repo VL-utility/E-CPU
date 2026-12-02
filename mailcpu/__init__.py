@@ -825,6 +825,12 @@ from .gguf_hf_crosswalk import (
     Qwen3GGUFHFCrosswalk,
     qwen3_gguf_hf_crosswalk,
 )
+from .gguf_hf_crosswalk import (
+    FieldRelation,
+    GGUFHFCrosswalkRefused,
+    Qwen3GGUFHFCrosswalk,
+    qwen3_gguf_hf_crosswalk,
+)
 from .packed_gguf_weight_ground import (
     PackedGGUFParameterSpace,
     PackedGGUFTensorSpace,
@@ -1896,6 +1902,10 @@ __all__ = [
     "LocalComputationalHost",
     "GGUFGroundRefused",
     "GGUFRepresentationGround",
+    "FieldRelation",
+    "GGUFHFCrosswalkRefused",
+    "Qwen3GGUFHFCrosswalk",
+    "qwen3_gguf_hf_crosswalk",
     "FieldRelation",
     "GGUFHFCrosswalkRefused",
     "Qwen3GGUFHFCrosswalk",
