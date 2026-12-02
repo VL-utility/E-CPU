@@ -37,7 +37,7 @@ The crosswalk refuses if a required field is absent, uses the wrong scalar type,
 | qwen3moe.rope.freq_base | rope_theta | Bounded float |
 | tokenizer.ggml.tokens array count | vocab_size | Exact array count |
 
-The float comparison allows a relative tolerance of 1e-6 and an absolute floor of 1e-12 to account for GGUF FLOAT32 storage. The observed and expected values, absolute difference, and tolerance are all included in each correspondence record. This is a field-level representational comparison, not an operator-level numerical acceptance test. If qwen3moe.hidden_activation is present, it is compared exactly with hidden_act; if absent, that activation evidence remains unresolved.
+The float comparison allows a relative tolerance of 1e-7 and an absolute floor of 1e-12 to account for GGUF FLOAT32 storage. The observed and expected values, absolute difference, and tolerance are all included in each correspondence record. This is a field-level representational comparison, not an operator-level numerical acceptance test. If qwen3moe.hidden_activation is present, it is compared exactly with hidden_act; if absent, that activation evidence remains unresolved.
 
 ### Optional router-normalization field
 
