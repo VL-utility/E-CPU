@@ -1,4 +1,4 @@
-"""Narrow, source-pinned GGML dequantization lenses for Q4_0 and Q8_0.
+"""Narrow, source-pinned GGML dequantization lenses for Q4_0/Q4_1/Q5_0/Q5_1/Q8_0.
 
 This module decodes one exact 32-element block into IEEE-754 binary32 values.
 It is intentionally not a general GGML decoder or a semantic model-weight
