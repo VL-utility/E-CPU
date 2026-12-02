@@ -205,6 +205,12 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
     def __post_init__(self) -> None:
         if not isinstance(self.configuration_crosswalk, Qwen3MoEGGUFHFCrosswalk):
             raise TypeError("configuration_crosswalk must be a Qwen3MoEGGUFHFCrosswalk")
+        if any(type(value) is not bool for value in (
+            self.semantic_model_ground_admitted,
+            self.weight_payload_equivalence_proven,
+            self.dequantization_performed,
+        )):
+            raise GGUFTensorRoleCrosswalkRefused("tensor-role evidence flags must be explicit booleans")
         if self.semantic_model_ground_admitted or self.weight_payload_equivalence_proven or self.dequantization_performed:
             raise GGUFTensorRoleCrosswalkRefused(
                 "structural tensor-role correspondence cannot self-promote semantic or payload proof"
@@ -268,6 +274,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 or type(source["data_offset"]) is not int or source["data_offset"] < 0
                 or type(source["header_digest"]) is not str
                 or len(source["header_digest"]) != 64
+                or any(ch not in "0123456789abcdef" for ch in source["header_digest"])
                 or source["parameter_payload_verified"] is not False
             ):
                 raise GGUFTensorRoleCrosswalkRefused("HFR tensor source evidence is malformed")
@@ -284,8 +291,8 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 or any(type(dimension) is not int or dimension <= 0 for dimension in target["shape_ggml_order"])
                 or type(target["encoded_bytes"]) is not int or target["encoded_bytes"] <= 0
                 or type(target["file_offset"]) is not int or target["file_offset"] < 0
-                or target["layout_status"] not in {"verified", "exact-alias"}
-                or (target["alias_of"] is not None and type(target["alias_of"]) is not str)
+                or target["layout_status"] not in ("verified", "exact-alias")
+                or (target["alias_of"] is not None and (type(target["alias_of"]) is not str or not target["alias_of"]))
             ):
                 raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target evidence is malformed")
 
@@ -334,9 +341,9 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                         or segment["offset_within_hfr_tensor"] != expected_offset
                         or type(segment["shard_data_offset"]) is not int
                         or type(segment["byte_length"]) is not int
-                        or segment["offset_within_hfr_tensor"] != expected_offset
                         or segment["shard_data_offset"] != source["data_offset"] + expected_offset
                         or segment["byte_length"] != expected_byte_length
+                        or not isinstance(segment["logical_coordinates"], Mapping)
                         or dict(segment["logical_coordinates"]) != expected_coordinates
                         or expected_offset > source["data_bytes"] - expected_byte_length
                     ):
@@ -345,6 +352,100 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 raise GGUFTensorRoleCrosswalkRefused("only a split expert role may declare a source slice")
             elif record["payload_value_equality"] != "not-compared":
                 raise GGUFTensorRoleCrosswalkRefused("only tied output fallback may use a non-default payload evidence grade")
+        # Re-bind every record to the two immutable Ground inventories.
+        hfg = self.configuration_crosswalk.hfg
+        gguf = self.configuration_crosswalk.gguf
+        hfr_entries = {
+            name: {
+                "name": name,
+                "dtype": dtype,
+                "shape_hf_order": tuple(shape),
+                "data_bytes": data_bytes,
+                "shard": shard,
+                "data_offset": data_offset,
+                "header_digest": header_digest,
+            }
+            for name, dtype, shape, data_bytes, shard, data_offset, header_digest in hfg.tensor_inventory
+        }
+        gguf_entries = {tensor.name: tensor for tensor in gguf.tensors}
+        mapped_hf: set[str] = set()
+        mapped_gguf: set[str] = set()
+        for record in records:
+            source = record["hfr_source"]
+            target = record["gguf_target"]
+            if source is not None:
+                source_name = source["name"]
+                expected_source = hfr_entries.get(source_name)
+                actual_source = {
+                    "name": source["name"],
+                    "dtype": source["dtype"],
+                    "shape_hf_order": tuple(source["shape_hf_order"]),
+                    "data_bytes": source["data_bytes"],
+                    "shard": source["shard"],
+                    "data_offset": source["data_offset"],
+                    "header_digest": source["header_digest"],
+                }
+                if expected_source != actual_source:
+                    raise GGUFTensorRoleCrosswalkRefused("HFR role record differs from the bound HFG inventory")
+                mapped_hf.add(source_name)
+            if target is not None:
+                target_name = target["name"]
+                expected_target = gguf_entries.get(target_name)
+                if expected_target is None:
+                    raise GGUFTensorRoleCrosswalkRefused("GGUF role record refers to a tensor absent from the bound Ground")
+                actual_target = {
+                    "name": target["name"],
+                    "type_id": target["type_id"],
+                    "type_name": target["type_name"],
+                    "shape_ggml_order": tuple(target["shape_ggml_order"]),
+                    "encoded_bytes": target["encoded_bytes"],
+                    "file_offset": target["file_offset"],
+                    "layout_status": target["layout_status"],
+                    "alias_of": target["alias_of"],
+                }
+                expected_target_record = {
+                    "name": expected_target.name,
+                    "type_id": expected_target.type_id,
+                    "type_name": expected_target.type_name,
+                    "shape_ggml_order": tuple(expected_target.dimensions),
+                    "encoded_bytes": expected_target.encoded_bytes,
+                    "file_offset": expected_target.file_offset,
+                    "layout_status": expected_target.layout_status,
+                    "alias_of": expected_target.alias_of,
+                }
+                if actual_target != expected_target_record:
+                    raise GGUFTensorRoleCrosswalkRefused("GGUF role record differs from the bound representation Ground")
+                mapped_gguf.add(target_name)
+
+        config = hfg.configuration
+        expected_roles = {"model.token_embedding", "model.final_norm", "model.output_head"}
+        for layer in range(_positive(config, "num_hidden_layers")):
+            expected_roles.update({
+                f"layer.{layer}.attention_norm",
+                f"layer.{layer}.query_projection",
+                f"layer.{layer}.key_projection",
+                f"layer.{layer}.value_projection",
+                f"layer.{layer}.query_norm",
+                f"layer.{layer}.key_norm",
+                f"layer.{layer}.attention_output",
+                f"layer.{layer}.feed_forward_norm",
+                f"layer.{layer}.router",
+                f"layer.{layer}.expert_gate",
+                f"layer.{layer}.expert_up",
+                f"layer.{layer}.expert_down",
+            })
+        if set(roles) != expected_roles:
+            raise GGUFTensorRoleCrosswalkRefused("tensor-role records do not cover the complete declared Qwen3-MoE role set")
+        if "model.output_head" in roles and next(record for record in records if record["role"] == "model.output_head")["hfr_source"] is None:
+            if (
+                config.get("tie_word_embeddings") is not True
+                or "lm_head.weight" in hfr_entries
+                or "output.weight" in gguf_entries
+                or "model.embed_tokens.weight" not in hfr_entries
+                or "token_embd.weight" not in gguf_entries
+            ):
+                raise GGUFTensorRoleCrosswalkRefused("tied output fallback does not match the bound source and GGUF inventories")
+
         hf_names = tuple(self.unmapped_hf_tensor_names)
         gguf_names = tuple(self.unmapped_gguf_tensor_names)
         if (
