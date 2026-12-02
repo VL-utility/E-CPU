@@ -222,10 +222,14 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             extras = set(record) - required
             if extras not in (set(), {"source_segments", "source_segment_order"}):
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role record fields are invalid")
-            if not required.issubset(record) or record["payload_value_equality"] not in {
-                "not-compared",
-                "tied-by-HF-configuration-claim-not-byte-verified",
-            }:
+            if (
+                not required.issubset(record)
+                or type(record["payload_value_equality"]) is not str
+                or record["payload_value_equality"] not in {
+                    "not-compared",
+                    "tied-by-HF-configuration-claim-not-byte-verified",
+                }
+            ):
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role record evidence grade is invalid")
             if record["layer"] is not None and (type(record["layer"]) is not int or record["layer"] < 0):
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role layer coordinate is invalid")
@@ -256,7 +260,7 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target record fields are invalid")
             if (
                 type(source["name"]) is not str or not source["name"]
-                or source["dtype"] not in _HFR_DTYPE_BYTES
+                or type(source["dtype"]) is not str or source["dtype"] not in _HFR_DTYPE_BYTES
                 or not isinstance(source["shape_hf_order"], (tuple, list))
                 or any(type(dimension) is not int or dimension <= 0 for dimension in source["shape_hf_order"])
                 or type(source["data_bytes"]) is not int or source["data_bytes"] <= 0
@@ -324,7 +328,12 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                         "hidden_axis": (0, hidden),
                     }
                     if (
-                        segment["expert_index"] != expert_index
+                        type(segment["expert_index"]) is not int
+                        or segment["expert_index"] != expert_index
+                        or type(segment["offset_within_hfr_tensor"]) is not int
+                        or segment["offset_within_hfr_tensor"] != expected_offset
+                        or type(segment["shard_data_offset"]) is not int
+                        or type(segment["byte_length"]) is not int
                         or segment["offset_within_hfr_tensor"] != expected_offset
                         or segment["shard_data_offset"] != source["data_offset"] + expected_offset
                         or segment["byte_length"] != expected_byte_length
