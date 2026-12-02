@@ -14,7 +14,7 @@ This is not a replacement for E-CPU's Ground, admission, or recovery architectur
 | Typed operation, workload identity, logical-time coordinate, and request digest | Engine ABI v1 BEGIN, NEXT, and CANCEL state machine |
 | Result bytes, canonical output digest, and EXECUTED receipt | The produced token stream |
 
-The physical GPU and engine are not promoted into E-CPU's semantic authority. The engine cannot grant E-CPU capabilities or commit its own result into the E-CPU Hypervisor ledger.
+The physical GPU and engine are not promoted into E-CPU's semantic authority. The adapter itself is neither a capability broker nor an OS sandbox: direct LocalComputationalHost calls are trusted receiver-local operations under the caller's OS permissions. The engine cannot grant E-CPU capabilities or commit its own result into the E-CPU Hypervisor ledger. Deployments that require Hypervisor authorization must route calls through the existing receiver-controlled TransitComputationalHost/Virtual Layer path.
 
 ## 2. Engine ABI v1 binding
 
@@ -95,9 +95,10 @@ The adapter is intentionally conservative:
 - one serialized generation operation at a time;
 - maximum prompt, token, output, and wall-time bounds;
 - protocol mismatch, malformed frame, timeout, or broken pipe terminates the child and requires explicit unload/reload;
-- no shell is invoked; prompt contents are passed as framed data, not command-line arguments.
+- no shell is invoked; prompt contents are passed as framed data, not command-line arguments;
+- the child is not an OS sandbox and runs with the receiver process's user permissions.
 
-The ComputationalHostReceipt status remains **EXECUTED**. It binds artifact identity, backend fingerprint, request/workload identity, logical time, input digest, output digest, and output byte count. It is not a signature, authenticity statement, model-correctness certificate, or durable commit. The enclosing E-CPU Hypervisor remains responsible for receiver-side authority, replay/semantic arbitration, effect commitment, and acknowledgement.
+The ComputationalHostReceipt status remains **EXECUTED**. It binds artifact identity, backend fingerprint, request/workload identity, logical time, input digest, output digest, and output byte count. It is not a signature, authenticity statement, model-correctness certificate, or durable commit. Direct LocalComputationalHost use does not automatically traverse the Hypervisor. For receiver-authorized Virtual Layer execution, the existing TransitComputationalHost path must authorize the event; its current operator factory requires a deterministic pure backend profile, so an unqualified or sampled profile cannot yet be used on that path.
 
 ## 5. What this does not yet do
 
