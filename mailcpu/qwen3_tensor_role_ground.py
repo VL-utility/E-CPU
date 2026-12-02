@@ -150,7 +150,7 @@ def _role_specs(config: Mapping[str, Any]) -> tuple[tuple[str, str, str, tuple[i
             ("input_norm", hf_prefix + "input_layernorm.weight", gguf_prefix + "attn_norm.weight", (hidden,), True),
             ("query_projection", hf_prefix + "self_attn.q_proj.weight", gguf_prefix + "attn_q.weight", (hidden, query_width), True),
             ("key_projection", hf_prefix + "self_attn.k_proj.weight", gguf_prefix + "attn_k.weight", (hidden, key_value_width), True),
-            ("value_projection", hf_prefix + "self_attn.v_proj.weight", gguf_prefix + "attn_v.weight", (hidden, kv_heads * head_dim), True),
+            ("value_projection", hf_prefix + "self_attn.v_proj.weight", gguf_prefix + "attn_v.weight", (hidden, key_value_width), True),
             ("attention_output_projection", hf_prefix + "self_attn.o_proj.weight", gguf_prefix + "attn_output.weight", (query_width, hidden), True),
             ("query_norm", hf_prefix + "self_attn.q_norm.weight", gguf_prefix + "attn_q_norm.weight", (head_dim,), True),
             ("key_norm", hf_prefix + "self_attn.k_norm.weight", gguf_prefix + "attn_k_norm.weight", (head_dim,), True),
@@ -200,14 +200,14 @@ class Qwen3TensorRoleGround:
             raise TypeError("gguf must be a GGUFRepresentationGround")
         if not isinstance(hf, HFModelGround):
             raise TypeError("hf must be a source-pinned HFModelGround")
+        family, config, hf_digest, hf_repo, hf_revision, hf_scope = _hfg_binding(hf)
+        if family != "qwen3":
+            raise Qwen3TensorRoleGroundRefused("tensor-role Ground covers dense Qwen3 only")
         relation = qwen3_gguf_hf_crosswalk(gguf, hf)
         if relation.outcome != "GEOMETRY_MATCHED":
             raise Qwen3TensorRoleGroundRefused(
                 f"Qwen3 tensor-role mapping requires HFG-002 GEOMETRY_MATCHED; got {relation.outcome}"
             )
-        family, config, hf_digest, hf_repo, hf_revision, hf_scope = _hfg_binding(hf)
-        if family != "qwen3":
-            raise Qwen3TensorRoleGroundRefused("tensor-role Ground covers dense Qwen3 only")
         if packed_snapshot is not None:
             if not isinstance(packed_snapshot, PackedGGUFWeightSnapshot):
                 raise TypeError("packed_snapshot must be an E-CPU PackedGGUFWeightSnapshot")
