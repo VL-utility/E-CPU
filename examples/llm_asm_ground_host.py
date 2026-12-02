@@ -28,6 +28,7 @@ from mailcpu import (
     llm_asm_adapter_digest,
     llm_asm_engine_digest,
 )
+from mailcpu.gguf_model_ground import GGUFRepresentationGround
 from mailcpu.llm_asm_host import IMPLEMENTATION_ID
 
 
@@ -47,6 +48,18 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--timeout-seconds", type=float, default=120.0)
     result.add_argument("--max-new-tokens", type=int, default=64)
     result.add_argument("--max-backend-tokens", type=int, default=4096)
+    result.add_argument(
+        "--supports-architecture",
+        action="append",
+        required=True,
+        help="architecture names this exact backend profile declares it can realize (repeatable)",
+    )
+    result.add_argument(
+        "--supports-tensor-type",
+        action="append",
+        required=True,
+        help="GGML tensor type names this exact backend profile declares it can realize (repeatable)",
+    )
     result.add_argument("--temperature", type=float, default=0.0)
     result.add_argument(
         "--deterministic",
@@ -85,6 +98,25 @@ def main(argv: list[str] | None = None) -> int:
             artifact_kind="llm-model",
             metadata=metadata,
         )
+        component = next(
+            (item for item in manifest.components if item.path == args.model_component),
+            None,
+        )
+        if component is None:
+            raise ValueError("model_component is absent from the admitted artifact manifest")
+        model_path = args.artifact_root.joinpath(*Path(args.model_component).parts)
+        ground = GGUFRepresentationGround.from_file(
+            model_path,
+            expected_content_digest=component.content_digest,
+            expected_size_bytes=component.size_bytes,
+        )
+        ground_admission = ground.admission_report(
+            supported_architectures=tuple(args.supports_architecture),
+            supported_tensor_types=tuple(args.supports_tensor_type),
+        )
+        if not ground_admission["admitted"]:
+            raise ValueError("GGUF representation is not admitted: " + "; ".join(ground_admission["reasons"]))
+
         engine_digest = llm_asm_engine_digest(args.engine)
         adapter_digest = llm_asm_adapter_digest()
 
@@ -104,6 +136,9 @@ def main(argv: list[str] | None = None) -> int:
                 "engine_abi": "v1",
                 "adapter_digest": adapter_digest,
                 "model_component": args.model_component,
+                "gguf_representation_digest": ground.descriptor_digest,
+                "supported_architectures": tuple(args.supports_architecture),
+                "supported_tensor_types": tuple(args.supports_tensor_type),
                 "gpu_index": args.gpu,
                 "timeout_seconds": args.timeout_seconds,
                 "max_new_tokens": args.max_backend_tokens,
@@ -145,6 +180,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "artifact_manifest_digest": manifest.manifest_digest,
             "backend_fingerprint": profile.fingerprint,
+            "gguf_representation_ground": {
+                "descriptor_digest": ground.descriptor_digest,
+                "architecture": ground.architecture,
+                "gguf_version": ground.gguf_version,
+                "byte_order": ground.byte_order,
+                "tensor_count": len(ground.tensors),
+                "known_tensor_types": list(ground.known_tensor_types),
+                "unknown_tensor_types": list(ground.unknown_tensor_types),
+                "backend_admission": ground_admission,
+                "semantic_model_ground_admitted": False,
+                "weights_fully_verified": False,
+            },
             "output": execution.output,
             "receipt": execution.receipt.to_dict(),
             "elapsed_ns": execution.elapsed_ns,
