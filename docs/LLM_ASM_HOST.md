@@ -72,7 +72,7 @@ The E-CPU adapter verifies that this SourceRef has the expected schema, its doma
 Run the complete example from an E-CPU checkout. The capability flags are **declarations by the operator for the exact backend build**, not inferred by filename and not automatically certified by this tool:
 
 ~~~sh
-python examples/llm_asm_ground_host.py --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 --artifact-root /models/admitted-qwen35 --model-component model.gguf --source-evidence-json /models/model.source-evidence.json --supports-architecture qwen35moe --supports-tensor-type F32 --supports-tensor-type Q8_0 --prompt 'Explain the state transition.' --max-new-tokens 64
+python examples/llm_asm_ground_host.py --engine /path/to/llm.asm-vl/00-engine/bin/qwen35 --artifact-root /models/admitted-qwen35 --model-component model.gguf --source-evidence-json /models/model.source-evidence.json --supports-architecture YOUR_VERIFIED_ARCH --supports-tensor-type YOUR_VERIFIED_GGML_TYPE --prompt 'Explain the state transition.' --max-new-tokens 64
 ~~~
 
 The declared architecture and tensor codecs must match the actual backend's supported range. An admission report only checks that the declaration covers the observed representation; it does not prove that the binary implements the required kernels or numerics. The example prints the output, E-CPU receipt, representation descriptor and local elapsed-time observation. It unloads the resident process in a finally block.
@@ -135,4 +135,4 @@ A future stateful host extension should reuse E-CPU's existing ComputationalSess
 4. **Recoverable inference state:** extend the Engine ABI with versioned export/import or deterministic replay, then bind state and lineage to E-CPU's existing session recovery machinery.
 5. **Host/path substitution:** run the same admitted intention through a second realizer and independently compare the requested observation. A different executable or process is not automatically a semantically equivalent realizer.
 
-The first adapter is deliberately narrow: it proves the hosting seam can be composed without moving E-CPU authority into the model executable. The next step is not to hide the gaps, but to turn each one into an explicit Ground and test.
+The first adapter is deliberately narrow: it proves the hosting seam can be composed without moving E-CPU authority into the model executable. GGUF-001 now supplies the metadata-only representation Ground used for pre-launch admission. The next step is to derive a semantic Model Ground and packed Weight Ground without hiding the remaining gaps.
