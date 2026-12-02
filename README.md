@@ -37,6 +37,8 @@ unsupported meaning.
 
 **Packed GGML weight snapshot (MWS-003):** [Exact packed-byte parameter spaces](docs/PACKED_GGML_WEIGHT_GROUND_MWS003.md) bind admitted GGUF tensors to E-CPU's existing ComputationalObjectStore and expose row/block byte navigation. They preserve Q4/Q5/Q6/Q8 and IQ blocks as raw packed codes; they do not dequantize them or pretend they are scalar F32 parameters. Synthetic tests use the real E-CPU object-manifest contract, but no production model/GPU qualification is claimed.
 
+**Qwen3 GGUF ↔ HF crosswalk (HFG-002):** [Compare a GGUF representation against a pinned HF Model Ground](docs/GGUF_HF_QWEN3_CROSSWALK_HFG002.md) with explicit field relations, contradictions, and unobservable values. The first profile covers dense Qwen3 only; a geometry match is not operator, weight, tokenizer, or numerical equivalence.
+
 ## Intention forms the E-CPU
 
 **An intention specifies the desired observation; the Ground determines which computational distinctions must be preserved; eligible observer-hosts and communication paths realize the resulting operation.** A processor is one possible realization of this relation. Its computational identity is defined by the admitted mathematical description, independently of a particular process or route.
