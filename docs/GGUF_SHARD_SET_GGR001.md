@@ -16,8 +16,8 @@ replace the artifact manifest, or create a second parser.
 A shard set is constructible only when:
 
 1. Every input is a typed GGUF-001 representation Ground.
-2. Every shard declares the same split.count.
-3. The supplied number of shards equals that count, and every index
+2. Every shard explicitly declares both split.no and split.count; parser defaults are not accepted as shard-set declarations.
+3. Every shard declares the same split.count. The supplied number of shards equals that count, and every index
    0 .. split.count - 1 occurs exactly once.
 4. The shard sources have distinct content digests.
 5. GGUF version, byte order, alignment, architecture, and pinned codec
