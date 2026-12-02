@@ -159,13 +159,45 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
             raise GGUFTensorRoleCrosswalkRefused("tensor role names must be unique non-empty text")
         for record in records:
             required = {"role", "layer", "hfr_source", "gguf_target", "shape_law", "source_slice", "payload_value_equality"}
-            if set(record) != required or record["payload_value_equality"] not in {
+            extras = set(record) - required
+            if extras not in (set(), {"source_segments", "source_segment_order"}):
+                raise GGUFTensorRoleCrosswalkRefused("tensor-role record fields are invalid")
+            if not required.issubset(record) or record["payload_value_equality"] not in {
                 "not-compared",
                 "tied-by-HF-configuration-claim-not-byte-verified",
             }:
-                raise GGUFTensorRoleCrosswalkRefused("tensor-role record fields or evidence grade are invalid")
+                raise GGUFTensorRoleCrosswalkRefused("tensor-role record evidence grade is invalid")
             if type(record["shape_law"]) is not str or not record["shape_law"]:
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role shape law must be non-empty text")
+            if extras:
+                segments = record["source_segments"]
+                if (
+                    type(record["source_segment_order"]) is not str
+                    or record["source_segment_order"] != "ascending-expert-index"
+                    or not isinstance(segments, (tuple, list))
+                    or not segments
+                ):
+                    raise GGUFTensorRoleCrosswalkRefused("expert split source segments are invalid")
+                previous_expert = -1
+                for segment in segments:
+                    if not isinstance(segment, Mapping) or set(segment) != {
+                        "expert_index", "offset_within_hfr_tensor", "shard_data_offset",
+                        "byte_length", "logical_coordinates",
+                    }:
+                        raise GGUFTensorRoleCrosswalkRefused("expert split source segment fields are invalid")
+                    expert_index = segment["expert_index"]
+                    offset = segment["offset_within_hfr_tensor"]
+                    shard_offset = segment["shard_data_offset"]
+                    byte_length = segment["byte_length"]
+                    if (
+                        type(expert_index) is not int or expert_index <= previous_expert
+                        or type(offset) is not int or offset < 0
+                        or type(shard_offset) is not int or shard_offset < 0
+                        or type(byte_length) is not int or byte_length <= 0
+                        or not isinstance(segment["logical_coordinates"], Mapping)
+                    ):
+                        raise GGUFTensorRoleCrosswalkRefused("expert split source segment geometry is invalid")
+                    previous_expert = expert_index
         hf_names = tuple(self.unmapped_hf_tensor_names)
         gguf_names = tuple(self.unmapped_gguf_tensor_names)
         if (
