@@ -83,14 +83,15 @@ It does not prove the meaning of general.architecture, validate model-family met
 This must remain separate from E-CPU's existing architecture and weight work:
 
 - **HF Model Ground (HFG-001):** describes architecture from its own source-pinned HF configuration/NSD observations. It is not automatically equivalent to a GGUF architecture string.
-- **Model Weight Ground (MWS-001):** binds actual supported scalar tensor parameter bytes into a bit-exact weight snapshot. Quantized GGUF codecs require a codec-specific packed-parameter space and verified decoding law before they can enter that contract. Do not cast Q4/Q6/etc. packed blocks into F32 arrays.
+- **Model Weight Ground (MWS-001):** binds actual supported scalar tensor parameter bytes into a bit-exact weight snapshot. Do not cast Q4/Q6/etc. packed blocks into F32 arrays.
+- **Packed GGML weight snapshot (MWS-003):** now binds exact GGUF tensor byte spans to E-CPU object manifests and provides raw block-coordinate navigation. It intentionally does not decode packed codes; see [MWS-003](PACKED_GGML_WEIGHT_GROUND_MWS003.md).
 - **Computational host (M2):** selects and runs a declared realizer. The resident llm.asm adapter is one backend; successful process startup is not model understanding or task correctness.
 
 ## 6. Next refinement steps
 
 1. Define an explicit crosswalk from a GGUF family and selected metadata into an E-CPU semantic Model Ground. Treat it as a partial, evidence-bearing translation, not an architecture-name alias.
-2. Extend Model Weight Ground with packed GGML parameter spaces, each tied to a source-pinned block codec and independent byte-exact/dequantization oracles.
-3. Prove the relationship between raw GGUF tensor coordinates and the model Ground's operator roles, including tied/aliased tensors and split-shard placement.
+2. Develop independently tested dequantization/reference oracles for the packed qtypes admitted by MWS-003, with explicit numerical tolerances and source-pinned codec revisions.
+3. Prove the relationship between raw GGUF tensor coordinates and the semantic Model Ground's operator roles, including tied/aliased tensors and split-shard placement.
 4. Qualify each backend's architecture, tensor codecs, state geometry and numerical tolerances against independent references.
 5. Only after state schemas exist, add engine export/import or deterministic replay to E-CPU's computational session lineage.
 
