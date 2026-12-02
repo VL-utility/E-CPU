@@ -178,7 +178,7 @@ class Qwen3TensorRoleGround:
         if not isinstance(self.evidence, Mapping):
             raise Qwen3TensorRoleGroundRefused("role Ground evidence must be a mapping")
         canonical = _canonical(self.evidence)
-        expected = hashlib.sha256(SCHEMA.encode("utf-8") + b"\\x00" + canonical).hexdigest()
+        expected = hashlib.sha256(SCHEMA.encode("utf-8") + b"\x00" + canonical).hexdigest()
         if (
             type(self.identity) is not str
             or len(self.identity) != 64
