@@ -420,9 +420,10 @@ class GGUFRepresentationGround:
 
         ordered_spans = sorted(spans.items(), key=lambda item: (item[0][0], item[0][1]))
         previous_end = -1
+        previous_span: tuple[int, int] | None = None
         for span, entries in ordered_spans:
             start, end = span
-            if start < previous_end:
+            if start < previous_end and span != previous_span:
                 raise GGUFGroundRefused("tensor inventory contains partially overlapping extents")
             if len(entries) > 1:
                 first = next((entry for entry in entries if entry.layout_status == "verified"), None)
@@ -441,6 +442,7 @@ class GGUFRepresentationGround:
             elif entries[0].layout_status == "exact-alias":
                 raise GGUFGroundRefused("exact alias has no matching original tensor entry")
             previous_end = max(previous_end, end)
+            previous_span = span
 
         object.__setattr__(self, "selected_metadata", _freeze(_plain(self.selected_metadata)))
         object.__setattr__(self, "metadata_inventory", metadata)
