@@ -186,6 +186,28 @@ class Qwen3MoEGGUFHFCrosswalk:
                 "status": "matched",
             })
 
+        # Some GGUF producers preserve this MoE policy; the pinned
+        # llama.cpp Qwen3-MoE converter does not write it in its Qwen class.
+        # Absence therefore remains unresolved instead of inheriting a default.
+        if "qwen3moe.expert_weights_norm" in observed:
+            actual_norm = observed["qwen3moe.expert_weights_norm"]
+            expected_norm = hfg.configuration.get("norm_topk_prob")
+            if type(actual_norm) is not bool or type(expected_norm) is not bool:
+                raise GGUFSemanticCrosswalkRefused("expert weight normalization policy must be explicit boolean metadata")
+            if actual_norm is not expected_norm:
+                raise GGUFSemanticCrosswalkRefused(
+                    f"configuration mismatch: qwen3moe.expert_weights_norm={actual_norm} "
+                    f"but HFG norm_topk_prob={expected_norm}"
+                )
+            records.append({
+                "gguf_key": "qwen3moe.expert_weights_norm",
+                "hfg_configuration_key": "norm_topk_prob",
+                "observed_value": actual_norm,
+                "expected_value": expected_norm,
+                "comparison": "exact-boolean",
+                "status": "matched",
+            })
+
         token_record = observed.get("tokenizer.ggml.tokens")
         if not isinstance(token_record, Mapping) or type(token_record.get("count")) is not int:
             raise GGUFSemanticCrosswalkRefused("GGUF tokenizer token array inventory is required")
@@ -247,6 +269,11 @@ class Qwen3MoEGGUFHFCrosswalk:
             },
             "correspondences": [dict(record) for record in self.correspondences],
             "unresolved_semantics": [
+                *(
+                    []
+                    if any(record.get("hfg_configuration_key") == "norm_topk_prob" for record in self.correspondences)
+                    else ["HFG norm_topk_prob is not represented in this GGUF artifact's observed metadata"]
+                ),
                 "GGUF tokenizer token bytes are structurally indexed, not semantically decoded",
                 "chat template and tokenizer behavior are not compared",
                 "tensor names and shapes are not mapped to HFG operator roles",
