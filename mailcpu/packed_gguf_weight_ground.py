@@ -13,7 +13,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
-from typing import Any, BinaryIO, Mapping, Sequence
+from typing import Any, BinaryIO, Mapping
 
 from .computational_objects import ComputationalObjectManifest
 from .gguf_model_ground import (
@@ -57,10 +57,6 @@ def _canonical_bytes(value: Any) -> bytes:
         ).encode("utf-8")
     except (TypeError, ValueError, UnicodeError) as exc:
         raise PackedWeightGroundRefused("packed Ground is not canonical JSON") from exc
-
-
-def _canonical_hash(value: Any) -> str:
-    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
