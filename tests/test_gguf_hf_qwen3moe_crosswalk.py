@@ -68,6 +68,12 @@ def _qwen3moe_gguf(
         ("qwen3moe.rope.freq_base", 6, _f32(rope_theta)),
         ("tokenizer.ggml.tokens", 9, _token_array(tuple(f"tok{i}".encode() for i in range(vocabulary_count)))),
     ]
+    if hidden_activation is not None:
+        values.append((
+            "qwen3moe.hidden_activation",
+            8,
+            _string(hidden_activation.encode("ascii")),
+        ))
     if expert_weights_norm is not None:
         values.append((
             "qwen3moe.expert_weights_norm",
@@ -198,6 +204,25 @@ def test_optional_expert_weights_norm_metadata_is_compared_when_present(tmp_path
     with pytest.raises(GGUFSemanticCrosswalkRefused, match="expert_weights_norm"):
         Qwen3MoEGGUFHFCrosswalk.from_grounds(
             _ground(tmp_path / "not-normalized.gguf", wrong),
+            _hfg(),
+        )
+
+
+def test_optional_hidden_activation_is_compared_when_present(tmp_path):
+    data = _qwen3moe_gguf(hidden_activation="silu")
+    crosswalk = Qwen3MoEGGUFHFCrosswalk.from_grounds(
+        _ground(tmp_path / "silu.gguf", data),
+        _hfg(),
+    )
+    assert any(
+        item["hfg_configuration_key"] == "hidden_act"
+        for item in crosswalk.correspondences
+    )
+
+    wrong = _qwen3moe_gguf(hidden_activation="gelu")
+    with pytest.raises(GGUFSemanticCrosswalkRefused, match="hidden_activation"):
+        Qwen3MoEGGUFHFCrosswalk.from_grounds(
+            _ground(tmp_path / "gelu.gguf", wrong),
             _hfg(),
         )
 
