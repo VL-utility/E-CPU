@@ -96,7 +96,11 @@ The first family-specific bridge is implemented in [GGUF-HFG-001](GGUF_HF_QWEN3M
 
 This remains a configuration crosswalk. It does not turn the GGUF architecture string into a semantic Model Ground, authenticate a transcribed HF config file, map tensor names to operator roles, or prove model numerics. The next missing bridge is tensor-role correspondence over the GGUF directory and MWS-003 packed parameter space.
 
-## 7. Next refinement steps
+## 7. Qwen3-MoE tensor roles
+
+The next structural layer is implemented in [GGUF-HFG-002](GGUF_HF_QWEN3MOE_TENSOR_ROLES_001.md): HFR header-observed tensor names/shapes are mapped to the pinned Qwen3-MoE GGUF target names and native loader shapes. The crosswalk records its split source segments for aggregated expert gate/up tensors. This does not compare source and target parameter bytes or establish numerical equivalence.
+
+## 8. Next refinement steps
 
 1. Define an explicit crosswalk from a GGUF family and selected metadata into an E-CPU semantic Model Ground. Treat it as a partial, evidence-bearing translation, not an architecture-name alias.
 2. Develop independently tested dequantization/reference oracles for the packed qtypes admitted by MWS-003, with explicit numerical tolerances and source-pinned codec revisions.
