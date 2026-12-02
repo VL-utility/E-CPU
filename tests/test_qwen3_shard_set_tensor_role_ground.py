@@ -197,7 +197,7 @@ def test_qwen3_roles_resolve_across_all_shards_and_preserve_source_addresses(tmp
     assert evidence["outcome"] == "ROLE_SHAPES_MATCHED"
     assert evidence["required_role_shapes_verified"] is True
     assert evidence["claims"]["tensor_names_and_shapes_mapped"] is True
-    assert evidence["claims"]["every_role_binds_exact_source_shard"] is True
+    assert evidence["claims"]["every_observed_role_binds_exact_source_shard"] is True
     assert evidence["claims"]["operator_semantics_verified"] is False
     assert evidence["claims"]["parameter_values_verified"] is False
     assert evidence["claims"]["tokenizer_semantics_verified"] is False
