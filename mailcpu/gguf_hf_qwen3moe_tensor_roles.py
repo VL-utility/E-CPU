@@ -231,52 +231,111 @@ class Qwen3MoEGGUFTensorRoleCrosswalk:
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role layer coordinate is invalid")
             if type(record["shape_law"]) is not str or not record["shape_law"]:
                 raise GGUFTensorRoleCrosswalkRefused("tensor-role shape law must be non-empty text")
+
             source = record["hfr_source"]
             target = record["gguf_target"]
-            if source is not None and not isinstance(source, Mapping):
-                raise GGUFTensorRoleCrosswalkRefused("HFR tensor source record must be a mapping or absent")
-            if target is not None and not isinstance(target, Mapping):
-                raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target record must be a mapping or absent")
+            tied_output_fallback = (
+                record["role"] == "model.output_head"
+                and source is None
+                and target is None
+                and record["payload_value_equality"] == "tied-by-HF-configuration-claim-not-byte-verified"
+            )
+            if tied_output_fallback:
+                if extras or record["source_slice"] is not None:
+                    raise GGUFTensorRoleCrosswalkRefused("tied output fallback cannot carry tensor byte spans")
+                continue
+            if not isinstance(source, Mapping) or set(source) != {
+                "name", "dtype", "shape_hf_order", "data_bytes", "shard",
+                "data_offset", "header_digest", "parameter_payload_verified",
+            }:
+                raise GGUFTensorRoleCrosswalkRefused("HFR tensor source record fields are invalid")
+            if not isinstance(target, Mapping) or set(target) != {
+                "name", "type_id", "type_name", "shape_ggml_order",
+                "encoded_bytes", "file_offset", "layout_status", "alias_of",
+            }:
+                raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target record fields are invalid")
+            if (
+                type(source["name"]) is not str or not source["name"]
+                or source["dtype"] not in _HFR_DTYPE_BYTES
+                or not isinstance(source["shape_hf_order"], (tuple, list))
+                or any(type(dimension) is not int or dimension <= 0 for dimension in source["shape_hf_order"])
+                or type(source["data_bytes"]) is not int or source["data_bytes"] <= 0
+                or type(source["shard"]) is not str or not source["shard"]
+                or type(source["data_offset"]) is not int or source["data_offset"] < 0
+                or type(source["header_digest"]) is not str
+                or len(source["header_digest"]) != 64
+                or source["parameter_payload_verified"] is not False
+            ):
+                raise GGUFTensorRoleCrosswalkRefused("HFR tensor source evidence is malformed")
+            source_elements = 1
+            for dimension in source["shape_hf_order"]:
+                source_elements *= dimension
+            if source_elements * _HFR_DTYPE_BYTES[source["dtype"]] != source["data_bytes"]:
+                raise GGUFTensorRoleCrosswalkRefused("HFR source shape/dtype does not match its byte extent")
+            if (
+                type(target["name"]) is not str or not target["name"]
+                or type(target["type_id"]) is not int or target["type_id"] < 0
+                or type(target["type_name"]) is not str or not target["type_name"]
+                or not isinstance(target["shape_ggml_order"], (tuple, list))
+                or any(type(dimension) is not int or dimension <= 0 for dimension in target["shape_ggml_order"])
+                or type(target["encoded_bytes"]) is not int or target["encoded_bytes"] <= 0
+                or type(target["file_offset"]) is not int or target["file_offset"] < 0
+                or target["layout_status"] not in {"verified", "exact-alias"}
+                or (target["alias_of"] is not None and type(target["alias_of"]) is not str)
+            ):
+                raise GGUFTensorRoleCrosswalkRefused("GGUF tensor target evidence is malformed")
+
             if extras:
                 segments = record["source_segments"]
                 if (
                     not record["role"].endswith(("expert_gate", "expert_up"))
-                    or not isinstance(source, Mapping)
-                    or type(record["source_segment_order"]) is not str
+                    or record["source_slice"] not in ((0, self.configuration_crosswalk.hfg.configuration["moe_intermediate_size"]),
+                                                       (self.configuration_crosswalk.hfg.configuration["moe_intermediate_size"],
+                                                        2 * self.configuration_crosswalk.hfg.configuration["moe_intermediate_size"]))
                     or record["source_segment_order"] != "ascending-expert-index"
                     or not isinstance(segments, (tuple, list))
                     or not segments
                 ):
                     raise GGUFTensorRoleCrosswalkRefused("expert split source segments are invalid")
-                previous_expert = -1
-                for segment in segments:
+                configuration = self.configuration_crosswalk.hfg.configuration
+                experts = configuration["num_experts"]
+                expert_ffn = configuration["moe_intermediate_size"]
+                hidden = configuration["hidden_size"]
+                source_shape = (experts, 2 * expert_ffn, hidden)
+                if tuple(source["shape_hf_order"]) != source_shape:
+                    raise GGUFTensorRoleCrosswalkRefused("expert source shape differs from the split contract")
+                if tuple(target["shape_ggml_order"]) != (hidden, expert_ffn, experts):
+                    raise GGUFTensorRoleCrosswalkRefused("expert target shape differs from the split contract")
+                start_axis = record["source_slice"][0]
+                expected_byte_length = expert_ffn * hidden * _HFR_DTYPE_BYTES[source["dtype"]]
+                if len(segments) != experts:
+                    raise GGUFTensorRoleCrosswalkRefused("expert split plan omits one or more experts")
+                for expert_index, segment in enumerate(segments):
                     if not isinstance(segment, Mapping) or set(segment) != {
                         "expert_index", "offset_within_hfr_tensor", "shard_data_offset",
                         "byte_length", "logical_coordinates",
                     }:
                         raise GGUFTensorRoleCrosswalkRefused("expert split source segment fields are invalid")
-                    expert_index = segment["expert_index"]
-                    offset = segment["offset_within_hfr_tensor"]
-                    shard_offset = segment["shard_data_offset"]
-                    byte_length = segment["byte_length"]
-                    coords = segment["logical_coordinates"]
+                    expected_offset = (expert_index * 2 * expert_ffn + start_axis) * hidden * _HFR_DTYPE_BYTES[source["dtype"]]
+                    expected_coordinates = {
+                        "expert": expert_index,
+                        "axis_1_start": start_axis,
+                        "axis_1_end_exclusive": start_axis + expert_ffn,
+                        "hidden_axis": (0, hidden),
+                    }
                     if (
-                        type(expert_index) is not int or expert_index != previous_expert + 1
-                        or type(offset) is not int or offset < 0
-                        or type(shard_offset) is not int or shard_offset != source.get("data_offset", -1) + offset
-                        or type(byte_length) is not int or byte_length <= 0
-                        or not isinstance(coords, Mapping)
-                        or set(coords) != {"expert", "axis_1_start", "axis_1_end_exclusive", "hidden_axis"}
-                        or coords.get("expert") != expert_index
-                        or type(coords.get("axis_1_start")) is not int
-                        or type(coords.get("axis_1_end_exclusive")) is not int
-                        or not isinstance(coords.get("hidden_axis"), (tuple, list))
-                        or len(coords["hidden_axis"]) != 2
+                        segment["expert_index"] != expert_index
+                        or segment["offset_within_hfr_tensor"] != expected_offset
+                        or segment["shard_data_offset"] != source["data_offset"] + expected_offset
+                        or segment["byte_length"] != expected_byte_length
+                        or dict(segment["logical_coordinates"]) != expected_coordinates
+                        or expected_offset > source["data_bytes"] - expected_byte_length
                     ):
                         raise GGUFTensorRoleCrosswalkRefused("expert split source segment geometry is invalid")
-                    if offset > source.get("data_bytes", 0) - byte_length:
-                        raise GGUFTensorRoleCrosswalkRefused("expert split source segment exceeds the HFR tensor extent")
-                    previous_expert = expert_index
+            elif record["source_slice"] is not None:
+                raise GGUFTensorRoleCrosswalkRefused("only a split expert role may declare a source slice")
+            elif record["payload_value_equality"] != "not-compared":
+                raise GGUFTensorRoleCrosswalkRefused("only tied output fallback may use a non-default payload evidence grade")
         hf_names = tuple(self.unmapped_hf_tensor_names)
         gguf_names = tuple(self.unmapped_gguf_tensor_names)
         if (
