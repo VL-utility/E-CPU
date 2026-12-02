@@ -130,7 +130,11 @@ It does not validate tokenizer bytes, chat templates, RoPE execution, Q/K normal
 
 The intended next step is to connect these role records to MWS-003 PackedGGUFWeightSnapshot identities and then construct per-codec dequantization Grounds with independent byte vectors/reference decoders. Only after that can operator-level numerical comparisons be claimed.
 
-## 8. Example
+## 8. Dense-Qwen3 sibling Ground
+
+The dense-Qwen3 counterpart is documented in [QWEN3-ROLE-001](QWEN3_TENSOR_ROLE_GROUND.md). Both role maps use the same GGUF-001 Representation Ground, but their model-family and feed-forward contracts are different. The dense MLP gate/up/down tensors must not be substituted for the MoE router and expert tensors.
+
+## 9. Example
 
 ~~~python
 from mailcpu import (
