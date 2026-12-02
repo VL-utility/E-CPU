@@ -45,7 +45,7 @@ _FLOAT_BINDINGS = (
     ("qwen3moe.attention.layer_norm_rms_epsilon", "rms_norm_eps"),
     ("qwen3moe.rope.freq_base", "rope_theta"),
 )
-_FLOAT_REL_TOL = 1e-6
+_FLOAT_REL_TOL = 1e-7
 _FLOAT_ABS_TOL = 1e-12
 
 
