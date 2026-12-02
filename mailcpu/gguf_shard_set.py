@@ -124,6 +124,42 @@ class GGUFShardSetGround:
         shared_metadata: dict[str, Any] = {}
         for key in sorted(shared_keys):
             values = [_plain(shard.selected_metadata[key]) for shard in shards]
+            # Selected ARRAY records contain file-relative offsets and encoded
+            # header lengths. Those coordinates naturally vary by shard and
+            # are already bound by each shard's representation digest. Compare
+            # only the structural facts this metadata-only Ground observes.
+            if all(
+                isinstance(value, Mapping)
+                and {"element_type", "count", "payload_verified"}.issubset(value)
+                for value in values
+            ):
+                if any(
+                    type(value["element_type"]) is not int
+                    or type(value["count"]) is not int
+                    or value["count"] < 0
+                    or value["payload_verified"] is not False
+                    for value in values
+                ):
+                    raise GGUFGroundRefused(
+                        f"GGUF array metadata key {key!r} has invalid structural evidence"
+                    )
+                projected = [
+                    {
+                        "element_type": value["element_type"],
+                        "element_type_name": value.get("element_type_name"),
+                        "count": value["count"],
+                        "payload_verified": False,
+                        "payload_bytes_compared": False,
+                    }
+                    for value in values
+                ]
+                encoded = [_canonical(value) for value in projected]
+                if any(value != encoded[0] for value in encoded[1:]):
+                    raise GGUFGroundRefused(
+                        f"GGUF shards disagree on shared metadata key {key!r}"
+                    )
+                shared_metadata[key] = projected[0]
+                continue
             encoded = [_canonical(value) for value in values]
             if any(value != encoded[0] for value in encoded[1:]):
                 raise GGUFGroundRefused(
@@ -154,6 +190,11 @@ class GGUFShardSetGround:
     ) -> "GGUFShardSetGround":
         """Compose already parsed per-file representations in any input order."""
         return cls(tuple(grounds))
+
+    @property
+    def shared_selected_metadata(self) -> Mapping[str, Any]:
+        """Common selected metadata, with ARRAY payload bytes explicitly unexamined."""
+        return self._shared_metadata
 
     @property
     def shard_count(self) -> int:
