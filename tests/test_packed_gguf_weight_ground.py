@@ -1,7 +1,7 @@
 """Packed GGUF weights remain exact byte objects, not guessed scalar tensors."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from pathlib import Path
 import struct
@@ -127,6 +127,62 @@ def _representation(path: Path, data: bytes, **kwargs):
         expected_size_bytes=len(data),
         **kwargs,
     )
+
+
+def test_representation_ground_rejects_forged_tensor_extent_and_registry_layout(tmp_path):
+    data = _gguf()
+    ground = _representation(tmp_path / "model.gguf", data)
+    tensor = ground.tensors[0]
+
+    with pytest.raises(GGUFGroundRefused, match="file address differs"):
+        replace(
+            ground,
+            tensors=(replace(tensor, file_offset=tensor.file_offset + 1), *ground.tensors[1:]),
+        )
+
+    with pytest.raises(GGUFGroundRefused, match="encoded byte extent"):
+        replace(tensor, encoded_bytes=tensor.encoded_bytes + 1)
+
+    with pytest.raises(GGUFGroundRefused, match="pinned GGML registry"):
+        replace(tensor, type_name="invented-q4", block_bytes=18)
+
+
+def test_packed_snapshot_refuses_non_ecpu_manifest_descriptors(tmp_path):
+    data = _gguf()
+    ground = _representation(tmp_path / "model.gguf", data)
+    space = PackedGGUFParameterSpace.from_representation(ground)
+    forged = tuple(
+        (tensor.name, ObjectManifest(
+            size_bytes=tensor.encoded_bytes,
+            content_digest="0" * 64,
+            manifest_digest="1" * 64,
+        ))
+        for tensor in space.tensors
+    )
+    with pytest.raises(PackedWeightGroundRefused, match="typed E-CPU ComputationalObjectManifest"):
+        PackedGGUFWeightSnapshot(space, forged)
+
+
+def test_ingest_detects_source_mutation_during_object_publication(tmp_path):
+    data = _gguf()
+    path = tmp_path / "model.gguf"
+    ground = _representation(path, data)
+    base = MemoryObjectStore()
+
+    class MutatingStore:
+        mutated = False
+
+        def put_stream(self, stream, size_bytes):
+            manifest = base.put_stream(stream, size_bytes)
+            if not self.mutated:
+                self.mutated = True
+                changed = bytearray(path.read_bytes())
+                changed[-1] ^= 1
+                path.write_bytes(changed)
+            return manifest
+
+    with pytest.raises(PackedWeightGroundRefused, match="changed while packed tensor objects"):
+        PackedGGUFWeightSnapshot.ingest(ground, path, MutatingStore())
 
 
 def test_packed_parameter_space_uses_verified_gguf_block_geometry(tmp_path):
