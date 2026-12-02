@@ -10,6 +10,7 @@ import pytest
 from mailcpu.gguf_hf_crosswalk import (
     FieldRelation,
     GGUFHFCrosswalkRefused,
+    Qwen3GGUFHFCrosswalk,
     _relation,
     qwen3_gguf_hf_crosswalk,
 )
@@ -122,6 +123,31 @@ def test_crosswalk_relation_distinguishes_verified_contradiction_and_unobservabl
     assert absent.status == "unobservable"
     assert close.status == "verified"
     assert all(isinstance(item, FieldRelation) for item in (equal, mismatch, absent, close))
+
+
+def test_crosswalk_evidence_identity_is_stable_and_immutable():
+    supplied = {
+        "schema": "mailcpu.gguf-hf-qwen3-crosswalk.v1",
+        "family": "qwen3",
+        "outcome": "PARTIAL",
+        "relations": [{"field": "head_dim", "status": "unobservable"}],
+        "claims": {"semantic_model_ground_admitted": False},
+    }
+    first = Qwen3GGUFHFCrosswalk(supplied)
+    second = Qwen3GGUFHFCrosswalk(dict(supplied))
+    assert first.identity == second.identity
+    supplied["outcome"] = "GEOMETRY_MATCHED"
+    assert first.outcome == "PARTIAL"
+    assert first.identity == second.identity
+    with pytest.raises(TypeError):
+        first.evidence["outcome"] = "GEOMETRY_MATCHED"
+
+
+def test_field_relation_rejects_unknown_status_and_comparison_rules():
+    with pytest.raises(GGUFHFCrosswalkRefused, match="status"):
+        FieldRelation("x", None, None, None, None, "maybe", "none", "unknown")
+    with pytest.raises(GGUFHFCrosswalkRefused, match="comparison"):
+        FieldRelation("x", None, None, None, None, "unobservable", "guess", "unknown")
 
 
 def test_crosswalk_does_not_accept_architecture_strings_as_hf_grounds(tmp_path):
