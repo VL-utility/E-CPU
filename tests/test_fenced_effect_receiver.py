@@ -36,7 +36,7 @@ def _vl_intent_digest(operation_id: str, intent_payload: dict[str, object]) -> s
         allow_nan=False,
     ).encode("utf-8")
     import hashlib
-    return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
+    return hashlib.sha256(b"vl.wal-intent.v1\x00" + encoded).hexdigest()
 
 
 def _published_two_stage(root: Path):
