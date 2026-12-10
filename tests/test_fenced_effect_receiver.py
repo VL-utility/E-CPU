@@ -14,8 +14,8 @@ import time
 import pytest
 
 from mailcpu.fenced_effect_receiver import (
-    EffectFencingRefused, FencedGroundEffectReceiver, PublishedGroundEffect,
-    published_effect,
+    EffectFencingRefused, FencedEffectExecutionReceipt, FencedGroundEffectReceiver,
+    PublishedGroundEffect, published_effect,
 )
 from mailcpu.fenced_generated_ground import FencedGroundHead, FencedGroundError
 from mailcpu.recovery_lineage import RecoveryLineageError
@@ -297,3 +297,107 @@ def test_rebooted_receiver_keeps_monotonic_fence_and_rejects_rollback(
     assert again.snapshot() == original
     assert again.apply(claim)["committed"]
     assert again.snapshot()["accepted_effects"] == 1
+
+
+def test_fenced_receiver_implements_durable_effect_executor_protocol(
+    tmp_path: Path,
+) -> None:
+    """Intent, register write, effect log and protocol receipt commit in one SQLite transaction."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    path = tmp_path/"effect-executor.db"
+    receiver = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    receiver.install(lineage, final)
+    claim = published_effect(final, RESOURCE)
+    payload = {"claim": claim.to_dict()}
+    intent_digest = canonical_value_digest({
+        "operation_id": claim.operation_id,
+        "intent_payload": payload,
+    })
+
+    first = receiver.execute_or_replay(
+        operation_id=claim.operation_id,
+        intent_digest=intent_digest,
+        intent_payload=payload,
+    )
+    assert isinstance(first, FencedEffectExecutionReceipt)
+    assert first.executed_now is True
+    assert first.result["committed"] is True
+    assert first.result["value"] == 16
+    assert first.effect_receipt_digest == first.result["digest"]
+    assert receiver.verify_receipt(first) is True
+    assert receiver.snapshot()["accepted_effects"] == 1
+    assert receiver.snapshot()["register_value"] == 16
+
+    # Reconstruct the resource owner from its SQLite database. The receipt is
+    # verified from its durable intent and effect rows, without another write.
+    reopened = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    replay = reopened.execute_or_replay(
+        operation_id=claim.operation_id,
+        intent_digest=intent_digest,
+        intent_payload=payload,
+    )
+    assert replay.executed_now is False
+    assert replay.result == first.result
+    assert replay.effect_receipt_digest == first.effect_receipt_digest
+    assert reopened.verify_receipt(replay) is True
+    assert reopened.snapshot()["accepted_effects"] == 1
+
+    forged = FencedEffectExecutionReceipt(
+        replay.operation_id,
+        replay.intent_digest,
+        "0" * 64,
+        replay.result,
+        False,
+    )
+    assert reopened.verify_receipt(forged) is False
+
+    different_intent = canonical_value_digest({"different": payload})
+    with pytest.raises(EffectFencingRefused, match="reused"):
+        reopened.execute_or_replay(
+            operation_id=claim.operation_id,
+            intent_digest=different_intent,
+            intent_payload=payload,
+        )
+    changed_claim = replace(claim, value=claim.value + 1)
+    changed_payload = {"claim": changed_claim.to_dict()}
+    with pytest.raises(EffectFencingRefused, match="reused"):
+        reopened.execute_or_replay(
+            operation_id=claim.operation_id,
+            intent_digest=canonical_value_digest(changed_payload),
+            intent_payload=changed_payload,
+        )
+    assert reopened.snapshot()["accepted_effects"] == 1
+
+
+def test_fenced_receiver_durable_effect_executor_serializes_concurrent_replays(
+    tmp_path: Path,
+) -> None:
+    """Concurrent consumers of one operation ID share one effect and one durable receipt."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    receiver = FencedGroundEffectReceiver(
+        tmp_path/"executor-race.db", resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    receiver.install(lineage, final)
+    claim = published_effect(final, RESOURCE)
+    payload = {"claim": claim.to_dict()}
+    intent_digest = canonical_value_digest({"claim": claim.to_dict()})
+
+    def execute(_index: int) -> FencedEffectExecutionReceipt:
+        return receiver.execute_or_replay(
+            operation_id=claim.operation_id,
+            intent_digest=intent_digest,
+            intent_payload=payload,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        receipts = list(pool.map(execute, range(20)))
+    assert sum(item.executed_now for item in receipts) == 1
+    assert len({item.effect_receipt_digest for item in receipts}) == 1
+    assert len({json.dumps(item.result, sort_keys=True) for item in receipts}) == 1
+    assert all(receiver.verify_receipt(item) for item in receipts)
+    assert receiver.snapshot()["accepted_effects"] == 1
+    assert receiver.snapshot()["register_value"] == claim.value
