@@ -579,8 +579,8 @@ class FencedGroundEffectReceiver:
         if type(operation_id) is not str or not operation_id:
             raise EffectFencingRefused("effect operation identity is invalid")
         _hex(intent_digest, "effect intent")
-        if not isinstance(intent_payload, Mapping) or set(intent_payload) != {"claim"}:
-            raise EffectFencingRefused("durable effect intent schema must contain exactly one claim")
+        if not isinstance(intent_payload, Mapping) or "claim" not in intent_payload:
+            raise EffectFencingRefused("durable effect intent must contain a typed claim")
         raw_claim = intent_payload["claim"]
         if not isinstance(raw_claim, Mapping):
             raise EffectFencingRefused("durable effect claim must be an object")
@@ -684,7 +684,9 @@ class FencedGroundEffectReceiver:
                 ).fetchone()
                 effect = db.execute(
                     "SELECT receipt_json FROM effect_log WHERE operation_id=?",
-                    (operation_id,),
+                    (PublishedGroundEffect.from_dict(
+                        json.loads(intent[1])["claim"]
+                    ).operation_id,),
                 ).fetchone()
             if intent is None or stored is None or effect is None:
                 return False
