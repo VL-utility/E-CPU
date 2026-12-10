@@ -26,6 +26,19 @@ from test_fenced_generated_ground import _bootstrap, _host, _restart, _lineage
 RESOURCE = "/virtual-layer/effects/ips007-register"
 
 
+def _vl_intent_digest(operation_id: str, intent_payload: dict[str, object]) -> str:
+    """Independent reproduction of VL's vl.wal-intent.v1 digest contract."""
+    encoded = json.dumps(
+        {"intent": intent_payload, "op_id": operation_id},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    import hashlib
+    return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
+
+
 def _published_two_stage(root: Path):
     """Create two independently verified IPS-004 stages and distinct quorum heads."""
     lineage, original, os, envelope, pid = _bootstrap(root)
@@ -311,10 +324,14 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
     receiver.install(lineage, final)
     claim = published_effect(final, RESOURCE)
     payload = {"claim": claim.to_dict()}
-    intent_digest = canonical_value_digest({
-        "operation_id": claim.operation_id,
-        "intent_payload": payload,
-    })
+    intent_digest = _vl_intent_digest(claim.operation_id, payload)
+
+    with pytest.raises(EffectFencingRefused, match="intent digest"):
+        receiver.execute_or_replay(
+            operation_id=claim.operation_id,
+            intent_digest="0" * 64,
+            intent_payload=payload,
+        )
 
     first = receiver.execute_or_replay(
         operation_id=claim.operation_id,
@@ -384,7 +401,7 @@ def test_fenced_receiver_durable_effect_executor_serializes_concurrent_replays(
     receiver.install(lineage, final)
     claim = published_effect(final, RESOURCE)
     payload = {"claim": claim.to_dict()}
-    intent_digest = canonical_value_digest({"claim": claim.to_dict()})
+    intent_digest = _vl_intent_digest(claim.operation_id, payload)
 
     def execute(_index: int) -> FencedEffectExecutionReceipt:
         return receiver.execute_or_replay(
