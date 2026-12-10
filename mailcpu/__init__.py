@@ -191,6 +191,18 @@ from .seed_commit_transport import (
     SeedCommitTransportError,
 )
 from .durable_seed_commit import DurableSeedCommitJournal, SeedCommitJournalError
+from .fenced_effect_receiver import (
+    EffectFencingRefused,
+    FencedEffectExecutionReceipt,
+    FencedGroundEffectReceiver,
+    PublishedGroundEffect,
+    published_effect,
+)
+from .effect_receiver_service import (
+    AuthenticatedGroundEffectClient,
+    AuthenticatedGroundEffectService,
+    EffectReceiverServiceError,
+)
 from .seed_commit_quorum import (
     DurableSeedCommitLedger,
     SeedCommitCertificate,
@@ -1104,6 +1116,14 @@ from .observed_orbit_pipeline import (
 )
 
 __all__ = [
+    "AuthenticatedGroundEffectClient",
+    "AuthenticatedGroundEffectService",
+    "EffectReceiverServiceError",
+    "EffectFencingRefused",
+    "FencedEffectExecutionReceipt",
+    "FencedGroundEffectReceiver",
+    "PublishedGroundEffect",
+    "published_effect",
     "AdmittedNCRStreamGround",
     "NCRConditionalObserverStream",
     "NonlinearEmittedEvent",

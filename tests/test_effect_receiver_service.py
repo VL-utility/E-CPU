@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -12,11 +13,14 @@ import time
 
 import pytest
 
-from mailcpu.effect_receiver_service import (
-    AuthenticatedGroundEffectClient, EffectReceiverServiceError,
+from mailcpu import (
+    AuthenticatedGroundEffectClient,
+    AuthenticatedGroundEffectService,
+    EffectReceiverServiceError,
 )
 from mailcpu.fenced_effect_receiver import (
-    EffectFencingRefused, FencedGroundEffectReceiver, published_effect,
+    EffectFencingRefused, FencedEffectExecutionReceipt,
+    FencedGroundEffectReceiver, published_effect,
 )
 from mailcpu.recovery_lineage import RecoveryLineageError
 
@@ -269,3 +273,99 @@ def test_real_tls_barrier_preparation_and_activation_are_current_quorum_only(tmp
         assert client.snapshot()["installed_root"] == first.manifest.digest
     finally:
         _kill(process)
+
+
+def _vl_intent_digest(operation_id: str, intent_payload: dict) -> str:
+    """Reproduce the shared outer-WAL intent digest used by the Virtual Layer."""
+    encoded = json.dumps(
+        {"intent": intent_payload, "op_id": operation_id},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="OpenSSL CLI needed for real mTLS identities")
+def test_durable_effect_executor_is_available_over_mtls_and_recovers_after_service_restart(
+    tmp_path: Path,
+) -> None:
+    """A remote pipeline can execute, verify and replay a resource-owned effect across receiver death."""
+    lineage, first, _envelope = _published_first(tmp_path)
+    certificates = _make_certificates(tmp_path)
+    process, info = _start(tmp_path, certificates)
+    restarted = None
+    try:
+        client = _client(info, certificates)
+        assert client.activate(first.manifest.digest)["event"] == "publish"
+        claim = published_effect(first, RESOURCE)
+        # Outer pipeline operation identity and the receiver's semantic
+        # effect identity are intentionally distinct.
+        operation_id = "pipeline:durable-stage:external-register"
+        payload = {
+            "claim": claim.to_dict(),
+            "input": {"value": 16},
+            "source_fp": "ground.before.v1",
+            "target_fp": "ground.after.v1",
+        }
+        intent_digest = _vl_intent_digest(operation_id, payload)
+
+        with pytest.raises(EffectFencingRefused, match="intent digest"):
+            client.execute_or_replay(
+                operation_id=operation_id,
+                intent_digest="0" * 64,
+                intent_payload=payload,
+            )
+
+        first_receipt = client.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=intent_digest,
+            intent_payload=payload,
+        )
+        assert isinstance(first_receipt, FencedEffectExecutionReceipt)
+        assert first_receipt.executed_now is True
+        assert first_receipt.result["committed"] is True
+        assert first_receipt.result["value"] == claim.value
+        assert client.verify_receipt(first_receipt) is True
+        assert client.snapshot()["accepted_effects"] == 1
+
+        # A dropped outer response can be retried by the same stable ID.
+        replay = client.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=intent_digest,
+            intent_payload=payload,
+        )
+        assert replay.executed_now is False
+        assert replay.result == first_receipt.result
+        assert client.snapshot()["accepted_effects"] == 1
+
+        _kill(process)
+        restarted, info2 = _start(tmp_path, certificates)
+        client2 = _client(info2, certificates)
+        recovered = client2.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=intent_digest,
+            intent_payload=payload,
+        )
+        assert recovered.executed_now is False
+        assert recovered.result == first_receipt.result
+        assert client2.verify_receipt(recovered) is True
+        assert client2.snapshot()["accepted_effects"] == 1
+        assert client2.snapshot()["register_value"] == claim.value
+
+        forged = replace(recovered, effect_receipt_digest="0" * 64)
+        assert client2.verify_receipt(forged) is False
+
+        changed_payload = {**payload, "source_fp": "ground.other.v1"}
+        with pytest.raises(EffectFencingRefused, match="different intent"):
+            client2.execute_or_replay(
+                operation_id=operation_id,
+                intent_digest=_vl_intent_digest(operation_id, changed_payload),
+                intent_payload=changed_payload,
+            )
+        assert client2.snapshot()["accepted_effects"] == 1
+    finally:
+        _kill(process)
+        if restarted is not None:
+            _kill(restarted)

@@ -13,9 +13,9 @@ import time
 
 import pytest
 
+from mailcpu import FencedEffectExecutionReceipt, FencedGroundEffectReceiver
 from mailcpu.fenced_effect_receiver import (
-    EffectFencingRefused, FencedGroundEffectReceiver, PublishedGroundEffect,
-    published_effect,
+    EffectFencingRefused, PublishedGroundEffect, published_effect,
 )
 from mailcpu.fenced_generated_ground import FencedGroundHead, FencedGroundError
 from mailcpu.recovery_lineage import RecoveryLineageError
@@ -24,6 +24,44 @@ from mailcpu.semantic_translation import canonical_value_digest
 from test_fenced_generated_ground import _bootstrap, _host, _restart, _lineage
 
 RESOURCE = "/virtual-layer/effects/ips007-register"
+
+
+def _vl_canonical(value: object) -> object:
+    """Mirror the public Virtual Layer JSON value normalizer for digest tests."""
+    if value is None or type(value) in (bool, int):
+        return value
+    if type(value) is float:
+        import math
+        if not math.isfinite(value):
+            raise ValueError("non-finite JSON number")
+        return 0.0 if value == 0.0 else value
+    if type(value) is str:
+        value.encode("utf-8", errors="strict")
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_vl_canonical(item) for item in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("canonical object key is not a string")
+            key.encode("utf-8", errors="strict")
+            result[key] = _vl_canonical(item)
+        return result
+    raise ValueError("unsupported canonical value")
+
+
+def _vl_intent_digest(operation_id: str, intent_payload: dict[str, object]) -> str:
+    """Independent reproduction of VL's vl.wal-intent.v1 digest contract."""
+    encoded = json.dumps(
+        _vl_canonical({"intent": intent_payload, "op_id": operation_id}),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    import hashlib
+    return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
 
 
 def _published_two_stage(root: Path):
@@ -297,3 +335,239 @@ def test_rebooted_receiver_keeps_monotonic_fence_and_rejects_rollback(
     assert again.snapshot() == original
     assert again.apply(claim)["committed"]
     assert again.snapshot()["accepted_effects"] == 1
+
+
+def test_fenced_receiver_implements_durable_effect_executor_protocol(
+    tmp_path: Path,
+) -> None:
+    """Intent, register write, effect log and protocol receipt commit in one SQLite transaction."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    path = tmp_path/"effect-executor.db"
+    receiver = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    receiver.install(lineage, final)
+    claim = published_effect(final, RESOURCE)
+    # The outer pipeline operation identity is independent from the receiver's
+    # semantic effect identity carried inside the typed claim.
+    operation_id = "pipeline:stage:0:external-write"
+    payload = {
+        "claim": claim.to_dict(),
+        "input": {"amount": 23},
+        "source_fp": "ground.source.v1",
+        "target_fp": "ground.target.v1",
+    }
+    intent_digest = _vl_intent_digest(operation_id, payload)
+
+    with pytest.raises(EffectFencingRefused, match="intent digest"):
+        receiver.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest="0" * 64,
+            intent_payload=payload,
+        )
+
+    first = receiver.execute_or_replay(
+        operation_id=operation_id,
+        intent_digest=intent_digest,
+        intent_payload=payload,
+    )
+    assert isinstance(first, FencedEffectExecutionReceipt)
+    assert first.executed_now is True
+    assert first.result["committed"] is True
+    assert first.result["value"] == 16
+    assert first.effect_receipt_digest == first.result["digest"]
+    assert receiver.verify_receipt(first) is True
+    assert receiver.snapshot()["accepted_effects"] == 1
+    assert receiver.snapshot()["register_value"] == 16
+
+    # Reconstruct the resource owner from its SQLite database. The receipt is
+    # verified from its durable intent and effect rows, without another write.
+    reopened = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    replay = reopened.execute_or_replay(
+        operation_id=operation_id,
+        intent_digest=intent_digest,
+        intent_payload=payload,
+    )
+    assert replay.executed_now is False
+    assert replay.result == first.result
+    assert replay.effect_receipt_digest == first.effect_receipt_digest
+    assert reopened.verify_receipt(replay) is True
+    assert reopened.snapshot()["accepted_effects"] == 1
+
+    forged = FencedEffectExecutionReceipt(
+        replay.operation_id,
+        replay.intent_digest,
+        "0" * 64,
+        replay.result,
+        False,
+    )
+    assert reopened.verify_receipt(forged) is False
+
+    different_payload = {**payload, "retry_context": "different"}
+    different_intent = _vl_intent_digest(operation_id, different_payload)
+    with pytest.raises(EffectFencingRefused, match="reused"):
+        reopened.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=different_intent,
+            intent_payload=different_payload,
+        )
+    changed_claim = replace(claim, value=claim.value + 1)
+    changed_payload = {**payload, "claim": changed_claim.to_dict()}
+    changed_claim_digest = _vl_intent_digest(operation_id, changed_payload)
+    with pytest.raises(EffectFencingRefused, match="reused"):
+        reopened.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=changed_claim_digest,
+            intent_payload=changed_payload,
+        )
+    assert reopened.snapshot()["accepted_effects"] == 1
+
+
+def test_fenced_receiver_durable_effect_executor_serializes_concurrent_replays(
+    tmp_path: Path,
+) -> None:
+    """Concurrent consumers of one operation ID share one effect and one durable receipt."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    receiver = FencedGroundEffectReceiver(
+        tmp_path/"executor-race.db", resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    receiver.install(lineage, final)
+    claim = published_effect(final, RESOURCE)
+    operation_id = "pipeline:stage:1:external-register"
+    payload = {"claim": claim.to_dict(), "source_fp": "prior", "target_fp": "next"}
+    intent_digest = _vl_intent_digest(operation_id, payload)
+
+    def execute(_index: int) -> FencedEffectExecutionReceipt:
+        return receiver.execute_or_replay(
+            operation_id=operation_id,
+            intent_digest=intent_digest,
+            intent_payload=payload,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        receipts = list(pool.map(execute, range(20)))
+    assert sum(item.executed_now for item in receipts) == 1
+    assert len({item.effect_receipt_digest for item in receipts}) == 1
+    assert len({json.dumps(item.result, sort_keys=True) for item in receipts}) == 1
+    assert all(receiver.verify_receipt(item) for item in receipts)
+    assert receiver.snapshot()["accepted_effects"] == 1
+    assert receiver.snapshot()["register_value"] == claim.value
+
+
+def test_receiver_migrates_prior_claim_only_executor_intent_rows(
+    tmp_path: Path,
+) -> None:
+    """Older claim-only adapter rows become full payload bindings without changing their digest."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    claim = published_effect(final, RESOURCE)
+    path = tmp_path/"legacy-effect-intent.db"
+    legacy_payload = claim.to_dict()
+    old_intent_payload = {"claim": legacy_payload}
+    old_digest = _vl_intent_digest(claim.operation_id, old_intent_payload)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TABLE effect_executor_intents (
+                operation_id TEXT PRIMARY KEY,
+                intent_digest TEXT NOT NULL,
+                claim_json TEXT NOT NULL
+            )"""
+        )
+        db.execute(
+            "INSERT INTO effect_executor_intents VALUES (?,?,?)",
+            (
+                claim.operation_id,
+                old_digest,
+                json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")),
+            ),
+        )
+
+    receiver = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    with sqlite3.connect(path) as db:
+        columns = {
+            row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
+        }
+        stored = db.execute(
+            "SELECT intent_digest,intent_payload_json FROM effect_executor_intents WHERE operation_id=?",
+            (claim.operation_id,),
+        ).fetchone()
+    assert "intent_payload_json" in columns
+    assert "claim_json" not in columns
+    assert stored[0] == old_digest
+    assert json.loads(stored[1]) == old_intent_payload
+    assert FencedGroundEffectReceiver._expected_intent_digest(
+        claim.operation_id, json.loads(stored[1])
+    ) == old_digest
+
+
+def test_receiver_legacy_intent_migration_rolls_back_invalid_rows(
+    tmp_path: Path,
+) -> None:
+    """A malformed legacy row cannot leave a renamed or partially migrated schema."""
+    path = tmp_path/"invalid-legacy-effect-intent.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TABLE effect_executor_intents (
+                operation_id TEXT PRIMARY KEY,
+                intent_digest TEXT NOT NULL,
+                claim_json TEXT NOT NULL
+            )"""
+        )
+        db.execute(
+            "INSERT INTO effect_executor_intents VALUES (?,?,?)",
+            ("legacy-op", "a" * 64, "{not-json"),
+        )
+    with pytest.raises(EffectFencingRefused, match="cannot be migrated safely"):
+        FencedGroundEffectReceiver(
+            path, resource=RESOURCE, plan_digest="a" * 64,
+        )
+    with sqlite3.connect(path) as db:
+        columns = {
+            row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
+        }
+        row = db.execute(
+            "SELECT operation_id,intent_digest,claim_json FROM effect_executor_intents"
+        ).fetchone()
+    assert "claim_json" in columns
+    assert "intent_payload_json" not in columns
+    assert row == ("legacy-op", "a" * 64, "{not-json")
+
+
+def test_intent_digest_matches_virtual_layer_canonicalization() -> None:
+    """Tuple/list normalization and negative-zero normalization match VL's canonical bytes."""
+    operation_id = "pipeline:canonical-boundary"
+    payload = {
+        "claim": {"operation": "semantic-effect"},
+        "nested": {"coordinates": (1, -0.0, [2, 3.5])},
+    }
+    expected = json.dumps(
+        {
+            "intent": {
+                "claim": {"operation": "semantic-effect"},
+                "nested": {"coordinates": [1, 0.0, [2, 3.5]]},
+            },
+            "op_id": operation_id,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    import hashlib
+    assert FencedGroundEffectReceiver._expected_intent_digest(
+        operation_id, payload
+    ) == hashlib.sha256(b"vl.wal-intent.v1\\x00" + expected).hexdigest()
+
+
+def test_intent_digest_rejects_noncanonical_mapping_keys_and_numbers() -> None:
+    with pytest.raises(EffectFencingRefused, match="keys"):
+        FencedGroundEffectReceiver._expected_intent_digest(
+            "operation", {"claim": {}, "invalid": {1: "not a string key"}}
+        )
+    with pytest.raises(EffectFencingRefused, match="non-finite"):
+        FencedGroundEffectReceiver._expected_intent_digest(
+            "operation", {"claim": {}, "invalid": float("nan")}
+        )

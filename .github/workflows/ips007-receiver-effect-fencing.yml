@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - research/ips007-receiver-side-effect-fencing
+      - feat/durable-effect-executor-adapter
     paths:
       - 'mailcpu/fenced_effect_receiver.py'
       - 'tests/test_fenced_effect_receiver.py'

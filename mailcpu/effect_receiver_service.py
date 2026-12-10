@@ -16,6 +16,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from .fenced_effect_receiver import (
+    FencedEffectExecutionReceipt,
     FencedGroundEffectReceiver, PublishedGroundEffect, EffectFencingRefused,
 )
 from .fenced_generated_ground import FencedGroundLineage
@@ -119,6 +120,38 @@ class AuthenticatedGroundEffectService:
             if set(data) != {"claim"}:
                 raise EffectReceiverServiceError("effect application fields invalid")
             return self.receiver.apply(PublishedGroundEffect.from_dict(data["claim"]))
+        if kind == "execute":
+            if set(data) != {"operation_id", "intent_digest", "intent_payload"}:
+                raise EffectReceiverServiceError("durable execution fields invalid")
+            receipt = self.receiver.execute_or_replay(
+                operation_id=data["operation_id"],
+                intent_digest=data["intent_digest"],
+                intent_payload=data["intent_payload"],
+            )
+            return {
+                "operation_id": receipt.operation_id,
+                "intent_digest": receipt.intent_digest,
+                "effect_receipt_digest": receipt.effect_receipt_digest,
+                "result": receipt.result,
+                "executed_now": receipt.executed_now,
+            }
+        if kind == "verify":
+            if set(data) != {"receipt"} or not isinstance(data["receipt"], Mapping):
+                raise EffectReceiverServiceError("durable receipt verification fields invalid")
+            raw = data["receipt"]
+            if set(raw) != {
+                "operation_id", "intent_digest", "effect_receipt_digest",
+                "result", "executed_now",
+            }:
+                raise EffectReceiverServiceError("durable receipt schema is not exact")
+            receipt = FencedEffectExecutionReceipt(
+                operation_id=raw["operation_id"],
+                intent_digest=raw["intent_digest"],
+                effect_receipt_digest=raw["effect_receipt_digest"],
+                result=raw["result"],
+                executed_now=raw["executed_now"],
+            )
+            return {"verified": self.receiver.verify_receipt(receipt)}
         raise EffectReceiverServiceError("unknown effect command")
 
     def serve_once(self, *, handshake_timeout: float = 1.0) -> bool:
@@ -236,6 +269,56 @@ class AuthenticatedGroundEffectClient:
         if not isinstance(claim, PublishedGroundEffect):
             raise EffectReceiverServiceError("typed published Ground claim required")
         return self.request("apply", {"claim":claim.to_dict()})
+
+    def execute_or_replay(
+        self, *, operation_id: str, intent_digest: str, intent_payload: Any
+    ) -> FencedEffectExecutionReceipt:
+        """Implement the structural durable effect-owner protocol over authenticated mTLS."""
+        response = self.request(
+            "execute",
+            {
+                "operation_id": operation_id,
+                "intent_digest": intent_digest,
+                "intent_payload": intent_payload,
+            },
+        )
+        required = {
+            "operation_id", "intent_digest", "effect_receipt_digest",
+            "result", "executed_now",
+        }
+        if set(response) != required:
+            raise EffectReceiverServiceError("durable effect receipt response schema is invalid")
+        if (
+            response["operation_id"] != operation_id
+            or response["intent_digest"] != intent_digest
+            or type(response["executed_now"]) is not bool
+            or not isinstance(response["result"], Mapping)
+        ):
+            raise EffectReceiverServiceError("durable effect receipt does not bind this request")
+        return FencedEffectExecutionReceipt(
+            operation_id=response["operation_id"],
+            intent_digest=response["intent_digest"],
+            effect_receipt_digest=response["effect_receipt_digest"],
+            result=dict(response["result"]),
+            executed_now=response["executed_now"],
+        )
+
+    def verify_receipt(self, receipt: Any) -> bool:
+        """Verify a prior effect receipt against the authenticated receiver's durable record."""
+        try:
+            payload = {
+                "operation_id": receipt.operation_id,
+                "intent_digest": receipt.intent_digest,
+                "effect_receipt_digest": receipt.effect_receipt_digest,
+                "result": receipt.result,
+                "executed_now": receipt.executed_now,
+            }
+        except AttributeError as exc:
+            raise EffectReceiverServiceError("durable effect receipt fields are missing") from exc
+        response = self.request("verify", {"receipt": payload})
+        if set(response) != {"verified"} or type(response["verified"]) is not bool:
+            raise EffectReceiverServiceError("durable receipt verification response is invalid")
+        return response["verified"]
 
     def snapshot(self) -> dict[str, Any]:
         """Observe receiver-owned persistent authority and effect state over mTLS."""
