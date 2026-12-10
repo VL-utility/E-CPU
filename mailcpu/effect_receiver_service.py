@@ -288,8 +288,13 @@ class AuthenticatedGroundEffectClient:
         }
         if set(response) != required:
             raise EffectReceiverServiceError("durable effect receipt response schema is invalid")
-        if not isinstance(response["result"], Mapping):
-            raise EffectReceiverServiceError("durable effect result is not an object")
+        if (
+            response["operation_id"] != operation_id
+            or response["intent_digest"] != intent_digest
+            or type(response["executed_now"]) is not bool
+            or not isinstance(response["result"], Mapping)
+        ):
+            raise EffectReceiverServiceError("durable effect receipt does not bind this request")
         return FencedEffectExecutionReceipt(
             operation_id=response["operation_id"],
             intent_digest=response["intent_digest"],
