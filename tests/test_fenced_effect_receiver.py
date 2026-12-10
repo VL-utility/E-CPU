@@ -429,3 +429,50 @@ def test_fenced_receiver_durable_effect_executor_serializes_concurrent_replays(
     assert all(receiver.verify_receipt(item) for item in receipts)
     assert receiver.snapshot()["accepted_effects"] == 1
     assert receiver.snapshot()["register_value"] == claim.value
+
+
+def test_receiver_migrates_prior_claim_only_executor_intent_rows(
+    tmp_path: Path,
+) -> None:
+    """Older claim-only adapter rows become full payload bindings without changing their digest."""
+    lineage, _, _, _, _, final = _published_two_stage(tmp_path)
+    claim = published_effect(final, RESOURCE)
+    path = tmp_path/"legacy-effect-intent.db"
+    legacy_payload = claim.to_dict()
+    old_intent_payload = {"claim": legacy_payload}
+    old_digest = _vl_intent_digest(claim.operation_id, old_intent_payload)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TABLE effect_executor_intents (
+                operation_id TEXT PRIMARY KEY,
+                intent_digest TEXT NOT NULL,
+                claim_json TEXT NOT NULL
+            )"""
+        )
+        db.execute(
+            "INSERT INTO effect_executor_intents VALUES (?,?,?)",
+            (
+                claim.operation_id,
+                old_digest,
+                json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")),
+            ),
+        )
+
+    receiver = FencedGroundEffectReceiver(
+        path, resource=RESOURCE, plan_digest=lineage.plan.digest,
+    )
+    with sqlite3.connect(path) as db:
+        columns = {
+            row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
+        }
+        stored = db.execute(
+            "SELECT intent_digest,intent_payload_json FROM effect_executor_intents WHERE operation_id=?",
+            (claim.operation_id,),
+        ).fetchone()
+    assert "intent_payload_json" in columns
+    assert "claim_json" not in columns
+    assert stored[0] == old_digest
+    assert json.loads(stored[1]) == old_intent_payload
+    assert FencedGroundEffectReceiver._expected_intent_digest(
+        claim.operation_id, json.loads(stored[1])
+    ) == old_digest
