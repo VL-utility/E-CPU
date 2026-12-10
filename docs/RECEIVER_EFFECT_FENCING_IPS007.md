@@ -82,11 +82,29 @@ write.
 
 The adapter uses the same structural receipt fields as the Virtual Layer's
 `DurableEffectExecutor`, but E-CPU does not import or depend on that package.
-A caller can pass the receiver object directly when both systems share an
-in-process boundary, or expose these methods through an authenticated service
-adapter. The receipt is a resource-local commit result; it does not claim
-physical host attestation or global consensus beyond the existing installed
-fence.
+
+### Authenticated service adapter
+
+`AuthenticatedGroundEffectService` exposes the same two methods over its
+existing mutual-TLS request/response channel:
+
+- `execute` accepts the outer operation ID, shared intent digest and complete
+  intent payload, then returns the five receipt fields.
+- `verify` checks those fields against the receiver's durable intent and
+  effect records.
+
+`AuthenticatedGroundEffectClient` implements the structural
+`execute_or_replay` / `verify_receipt` interface directly. A Virtual Layer
+`ContinuityStageSpec` can therefore use the client object as its
+`effect_executor`, with `effect_intent_builder` creating the exact
+`{"claim": ...}` payload. The service process owns the SQLite resource and
+the installed quorum fence; the pipeline process does not need an in-process
+reference to the receiver.
+
+The receipt is a resource-local commit result; it does not claim physical host
+attestation or global consensus beyond the existing installed fence. The
+service continues to rely on the pre-existing mTLS identity checks and
+receiver-side local fence; it does not move quorum authority into the client.
 
 The resource receiver uses SQLite write transactions as its local serialization primitive. Per official SQLite documentation, BEGIN IMMEDIATE obtains the writer reservation before reading and changing local state. The receiver configures WAL and synchronous=FULL; crash durability still depends on underlying storage, and no local SQLite mode can provide remote multi-machine consensus.
 
