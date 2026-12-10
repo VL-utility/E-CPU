@@ -709,22 +709,22 @@ class FencedGroundEffectReceiver:
                        FROM effect_executor_receipts WHERE operation_id=?""",
                     (operation_id,),
                 ).fetchone()
+                if intent is None or stored is None:
+                    return False
+                payload = json.loads(intent[1])
+                if not isinstance(payload, Mapping) or not isinstance(payload.get("claim"), Mapping):
+                    return False
+                claim = PublishedGroundEffect.from_dict(payload["claim"])
                 effect = db.execute(
                     "SELECT receipt_json FROM effect_log WHERE operation_id=?",
-                    (PublishedGroundEffect.from_dict(
-                        json.loads(intent[1])["claim"]
-                    ).operation_id,),
+                    (claim.operation_id,),
                 ).fetchone()
-            if intent is None or stored is None or effect is None:
+            if effect is None:
                 return False
             stored_intent, intent_payload_json = intent
             receipt_intent, stored_digest, result_json = stored
             stored_result = json.loads(result_json)
             effect_result = json.loads(effect[0])
-            payload = json.loads(intent_payload_json)
-            if not isinstance(payload, Mapping) or not isinstance(payload.get("claim"), Mapping):
-                return False
-            claim = PublishedGroundEffect.from_dict(payload["claim"])
             self._validate_effect_receipt(stored_result, claim)
             return (
                 stored_intent == intent_digest
