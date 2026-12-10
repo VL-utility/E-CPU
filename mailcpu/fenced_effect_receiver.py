@@ -666,7 +666,12 @@ class FencedGroundEffectReceiver:
         if not isinstance(raw_claim, Mapping):
             raise EffectFencingRefused("durable effect claim must be an object")
         claim = PublishedGroundEffect.from_dict(raw_claim)
-        expected_intent_digest = self._expected_intent_digest(operation_id, intent_payload)
+        try:
+            expected_intent_digest = self._expected_intent_digest(operation_id, intent_payload)
+        except (TypeError, ValueError, UnicodeError) as exc:
+            if isinstance(exc, EffectFencingRefused):
+                raise
+            raise EffectFencingRefused("effect intent is not canonical JSON") from exc
         if intent_digest != expected_intent_digest:
             raise EffectFencingRefused(
                 "effect intent digest does not bind the supplied operation identity and payload"
