@@ -229,7 +229,7 @@ class FencedGroundEffectReceiver:
                 CREATE TABLE IF NOT EXISTS effect_executor_intents (
                     operation_id TEXT PRIMARY KEY,
                     intent_digest TEXT NOT NULL,
-                    claim_json TEXT NOT NULL
+                    intent_payload_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS effect_executor_receipts (
                     operation_id TEXT PRIMARY KEY,
@@ -588,27 +588,31 @@ class FencedGroundEffectReceiver:
         expected_intent_digest = self._expected_intent_digest(operation_id, intent_payload)
         if intent_digest != expected_intent_digest:
             raise EffectFencingRefused(
-                "effect intent digest does not bind the supplied operation identity and claim"
+                "effect intent digest does not bind the supplied operation identity and payload"
             )
         if claim.resource != self.resource or claim.plan_digest != self.plan_digest:
             raise EffectFencingRefused("receiver policy rejects effect resource or Ground plan")
-        if claim.operation_id != operation_id:
-            raise EffectFencingRefused("effect operation identity does not match the typed claim")
-        claim_json = json.dumps(claim.to_dict(),sort_keys=True,separators=(",", ":"),ensure_ascii=False)
+        try:
+            intent_payload_json = json.dumps(
+                dict(intent_payload),sort_keys=True,separators=(",", ":"),
+                ensure_ascii=False,allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise EffectFencingRefused("durable effect intent is not canonical JSON") from exc
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 prior_intent = db.execute(
-                    "SELECT intent_digest,claim_json FROM effect_executor_intents WHERE operation_id=?",
+                    "SELECT intent_digest,intent_payload_json FROM effect_executor_intents WHERE operation_id=?",
                     (operation_id,),
                 ).fetchone()
                 if prior_intent is not None:
-                    if prior_intent != (intent_digest, claim_json):
+                    if prior_intent != (intent_digest, intent_payload_json):
                         raise EffectFencingRefused("effect operation identity was reused with a different intent")
                 else:
                     db.execute(
-                        "INSERT INTO effect_executor_intents(operation_id,intent_digest,claim_json) VALUES (?,?,?)",
-                        (operation_id,intent_digest,claim_json),
+                        "INSERT INTO effect_executor_intents(operation_id,intent_digest,intent_payload_json) VALUES (?,?,?)",
+                        (operation_id,intent_digest,intent_payload_json),
                     )
 
                 prior_receipt = db.execute(
@@ -624,7 +628,7 @@ class FencedGroundEffectReceiver:
                     self._validate_effect_receipt(result, claim)
                     effect_log = db.execute(
                         "SELECT receipt_json FROM effect_log WHERE operation_id=?",
-                        (operation_id,),
+                        (claim.operation_id,),
                     ).fetchone()
                     if effect_log is None or json.loads(effect_log[0]) != result:
                         raise EffectFencingRefused("effect receipt has no matching atomic effect-log record")
@@ -670,7 +674,7 @@ class FencedGroundEffectReceiver:
                 return False
             with self._connect() as db:
                 intent = db.execute(
-                    "SELECT intent_digest,claim_json FROM effect_executor_intents WHERE operation_id=?",
+                    "SELECT intent_digest,intent_payload_json FROM effect_executor_intents WHERE operation_id=?",
                     (operation_id,),
                 ).fetchone()
                 stored = db.execute(
@@ -684,11 +688,14 @@ class FencedGroundEffectReceiver:
                 ).fetchone()
             if intent is None or stored is None or effect is None:
                 return False
-            stored_intent, claim_json = intent
+            stored_intent, intent_payload_json = intent
             receipt_intent, stored_digest, result_json = stored
             stored_result = json.loads(result_json)
             effect_result = json.loads(effect[0])
-            claim = PublishedGroundEffect.from_dict(json.loads(claim_json))
+            payload = json.loads(intent_payload_json)
+            if not isinstance(payload, Mapping) or not isinstance(payload.get("claim"), Mapping):
+                return False
+            claim = PublishedGroundEffect.from_dict(payload["claim"])
             self._validate_effect_receipt(stored_result, claim)
             return (
                 stored_intent == intent_digest
@@ -696,7 +703,7 @@ class FencedGroundEffectReceiver:
                 and stored_digest == effect_receipt_digest == stored_result.get("digest")
                 and stored_result == dict(result)
                 and effect_result == stored_result
-                and claim.operation_id == operation_id
+                and self._expected_intent_digest(operation_id, payload) == intent_digest
             )
         except (AttributeError, KeyError, TypeError, ValueError, sqlite3.Error):
             return False
