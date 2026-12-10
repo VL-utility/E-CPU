@@ -336,7 +336,7 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
 
     with pytest.raises(EffectFencingRefused, match="intent digest"):
         receiver.execute_or_replay(
-            operation_id=claim.operation_id,
+            operation_id=operation_id,
             intent_digest="0" * 64,
             intent_payload=payload,
         )
@@ -389,11 +389,12 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
             intent_payload=different_payload,
         )
     changed_claim = replace(claim, value=claim.value + 1)
-    changed_payload = {"claim": changed_claim.to_dict()}
+    changed_payload = {**payload, "claim": changed_claim.to_dict()}
+    changed_claim_digest = _vl_intent_digest(operation_id, changed_payload)
     with pytest.raises(EffectFencingRefused, match="reused"):
         reopened.execute_or_replay(
-            operation_id=claim.operation_id,
-            intent_digest=canonical_value_digest(changed_payload),
+            operation_id=operation_id,
+            intent_digest=changed_claim_digest,
             intent_payload=changed_payload,
         )
     assert reopened.snapshot()["accepted_effects"] == 1
