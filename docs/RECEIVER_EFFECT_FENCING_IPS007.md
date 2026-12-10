@@ -66,13 +66,19 @@ SHA256(
 )
 ```
 
-It refuses a supplied digest that does not bind the exact operation identity
-and claim. It binds that verified digest and exact claim to the operation ID.
-In one `BEGIN IMMEDIATE` transaction it records the intent binding, applies
-or replays the fenced effect, stores the effect receipt, and updates the
-register. A replay checks the saved intent, typed claim, receipt digest, and
-underlying effect log. An operation ID cannot be reused for a different claim
-or intent.
+This keeps the **outer operation identity** (for example, a continuity
+pipeline's stage ID) separate from the **semantic effect identity** inside
+`PublishedGroundEffect`. The caller digest binds the outer ID and the full
+payload; the typed claim retains its own resource/plan/stage-derived effect ID.
+The receiver persists both identities in one `BEGIN IMMEDIATE` transaction
+with the exact payload, effect log, register mutation and protocol receipt.
+A replay checks the saved intent, typed claim, receipt digest, and underlying
+effect log. Reusing the outer operation ID for a different payload or claim is
+refused. Multiple outer requests may still resolve to one already-committed
+semantic effect, which the receiver returns without repeating the register
+write.
+
+
 
 The adapter uses the same structural receipt fields as the Virtual Layer's
 `DurableEffectExecutor`, but E-CPU does not import or depend on that package.
