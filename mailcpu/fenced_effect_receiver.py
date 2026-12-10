@@ -238,6 +238,33 @@ class FencedGroundEffectReceiver:
                     result_json TEXT NOT NULL
                 );
             """)
+            # Migrate the first draft adapter's persisted claim-only column
+            # to the generalized full intent-payload binding. This preserves
+            # prior claim-only entries as {"claim": old_claim}.
+            intent_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
+            }
+            if "claim_json" in intent_columns and "intent_payload_json" not in intent_columns:
+                db.execute(
+                    "ALTER TABLE effect_executor_intents RENAME COLUMN claim_json TO intent_payload_json"
+                )
+                legacy_rows = db.execute(
+                    "SELECT operation_id,intent_payload_json FROM effect_executor_intents"
+                ).fetchall()
+                for operation_id, raw_payload in legacy_rows:
+                    prior_payload = json.loads(raw_payload)
+                    if isinstance(prior_payload, Mapping) and "claim" in prior_payload:
+                        normalized_payload = dict(prior_payload)
+                    else:
+                        normalized_payload = {"claim": prior_payload}
+                    encoded_payload = json.dumps(
+                        normalized_payload, sort_keys=True, separators=(",", ":"),
+                        ensure_ascii=False, allow_nan=False,
+                    )
+                    db.execute(
+                        "UPDATE effect_executor_intents SET intent_payload_json=? WHERE operation_id=?",
+                        (encoded_payload, operation_id),
+                    )
             db.execute(
                 "INSERT OR IGNORE INTO receiver_policy(resource,plan_digest) VALUES (?,?)",
                 (self.resource, self.plan_digest),
