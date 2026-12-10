@@ -32,6 +32,17 @@ class EffectFencingRefused(ValueError):
     """A caller's staged side effect lacks the receiver's installed authority."""
 
 
+@dataclass(frozen=True)
+class FencedEffectExecutionReceipt:
+    """Structural receipt compatible with the Virtual Layer durable-effect protocol."""
+
+    operation_id: str
+    intent_digest: str
+    effect_receipt_digest: str
+    result: dict[str, Any]
+    executed_now: bool
+
+
 def _hex(value: Any, label: str) -> str:
     """Validate a canonical content digest before it participates in authority."""
     if type(value) is not str or _HEX.fullmatch(value) is None:
@@ -214,6 +225,17 @@ class FencedGroundEffectReceiver:
                     resource TEXT PRIMARY KEY,
                     value INTEGER NOT NULL,
                     operation_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS effect_executor_intents (
+                    operation_id TEXT PRIMARY KEY,
+                    intent_digest TEXT NOT NULL,
+                    claim_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS effect_executor_receipts (
+                    operation_id TEXT PRIMARY KEY,
+                    intent_digest TEXT NOT NULL,
+                    effect_receipt_digest TEXT NOT NULL,
+                    result_json TEXT NOT NULL
                 );
             """)
             db.execute(
@@ -420,14 +442,103 @@ class FencedGroundEffectReceiver:
                 raise
         return dict(binding)
 
-    def apply(self, claim: PublishedGroundEffect) -> dict[str, Any]:
-        """Atomically reject stale publishers and apply one authorized value.
+    @staticmethod
+    def _validate_effect_receipt(
+        receipt: Mapping[str, Any], claim: PublishedGroundEffect
+    ) -> None:
+        """Require an effect-log receipt to bind every coordinate of the typed claim."""
+        expected = {
+            "schema": _SCHEMA,
+            "operation_id": claim.operation_id,
+            "resource": claim.resource,
+            "generation": claim.generation,
+            "root": claim.manifest_digest,
+            "checkpoint_digest": claim.checkpoint_digest,
+            "epoch": claim.epoch,
+            "stage": claim.stage_index,
+            "host": claim.host_id,
+            "receipt_digest": claim.receipt_digest,
+            "value": claim.value,
+            "committed": True,
+            "physical_host_attested": False,
+            "quorum_snapshot_is_bearer_authority": False,
+        }
+        if set(receipt) != set(expected) | {"digest"}:
+            raise EffectFencingRefused("stored effect receipt schema conflicts with operation identity")
+        if any(receipt.get(key) != value for key, value in expected.items()):
+            raise EffectFencingRefused("operation identity was reused for a conflicting effect claim")
+        stored_digest = receipt.get("digest")
+        body = dict(receipt)
+        body.pop("digest", None)
+        if type(stored_digest) is not str or canonical_value_digest(body) != stored_digest:
+            raise EffectFencingRefused("stored effect receipt digest is invalid")
 
-        The persistent register write, exact installed authority comparison,
-        and semantic effect deduplication share one SQLite write transaction.
-        No network/quorum check is made *outside* this transaction and then
-        relied upon inside it; only the receiver's installed root is authority.
-        """
+    def _apply_in_transaction(
+        self, db: sqlite3.Connection, claim: PublishedGroundEffect
+    ) -> tuple[dict[str, Any], bool]:
+        """Apply one claim inside the caller's SQLite transaction."""
+        if db.execute(
+            "SELECT 1 FROM effect_handoffs WHERE resource=?",
+            (self.resource,),
+        ).fetchone() is not None:
+            raise EffectFencingRefused("receiver handoff barrier blocks old effects")
+        row = db.execute(
+            """SELECT generation,root,plan_digest,checkpoint_digest,
+                      epoch,stage,host,receipt_digest,expected_value,event
+               FROM installed_authority WHERE resource=?""",
+            (self.resource,),
+        ).fetchone()
+        expected = (
+            claim.generation, claim.manifest_digest,
+            claim.plan_digest, claim.checkpoint_digest,
+            claim.epoch, claim.stage_index,
+            claim.host_id, claim.receipt_digest,
+            claim.value, "publish",
+        )
+        if row != expected:
+            raise EffectFencingRefused(
+                "stale, unpublished or mismatched receiver-side fencing token"
+            )
+        earlier = db.execute(
+            "SELECT receipt_json FROM effect_log WHERE operation_id=?",
+            (claim.operation_id,),
+        ).fetchone()
+        if earlier:
+            receipt = json.loads(earlier[0])
+            self._validate_effect_receipt(receipt, claim)
+            return receipt, False
+        receipt: dict[str, Any] = {
+            "schema": _SCHEMA, "operation_id": claim.operation_id,
+            "resource": claim.resource, "generation": claim.generation,
+            "root": claim.manifest_digest,
+            "checkpoint_digest": claim.checkpoint_digest,
+            "epoch": claim.epoch, "stage": claim.stage_index,
+            "host": claim.host_id, "receipt_digest": claim.receipt_digest,
+            "value": claim.value, "committed": True,
+            "physical_host_attested": False,
+            "quorum_snapshot_is_bearer_authority": False,
+        }
+        receipt["digest"] = canonical_value_digest(receipt)
+        db.execute(
+            """INSERT INTO effect_log
+               (operation_id,resource,generation,root,stage,value,
+                receipt_digest,receipt_json) VALUES (?,?,?,?,?,?,?,?)""",
+            (claim.operation_id,claim.resource,claim.generation,
+             claim.manifest_digest,claim.stage_index,claim.value,
+             claim.receipt_digest,
+             json.dumps(receipt,sort_keys=True,separators=(",", ":"))),
+        )
+        db.execute(
+            """INSERT INTO registers(resource,value,operation_id)
+               VALUES (?,?,?)
+               ON CONFLICT(resource) DO UPDATE SET
+                   value=excluded.value,operation_id=excluded.operation_id""",
+            (self.resource,claim.value,claim.operation_id),
+        )
+        return receipt, True
+
+    def apply(self, claim: PublishedGroundEffect) -> dict[str, Any]:
+        """Atomically reject stale publishers and apply one authorized value."""
         if not isinstance(claim, PublishedGroundEffect) or claim.resource != self.resource:
             raise EffectFencingRefused("receiver policy rejects effect resource")
         if claim.plan_digest != self.plan_digest:
@@ -435,70 +546,143 @@ class FencedGroundEffectReceiver:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                if db.execute(
-                    "SELECT 1 FROM effect_handoffs WHERE resource=?",
-                    (self.resource,),
-                ).fetchone() is not None:
-                    raise EffectFencingRefused("receiver handoff barrier blocks old effects")
-                row = db.execute(
-                    """SELECT generation,root,plan_digest,checkpoint_digest,
-                              epoch,stage,host,receipt_digest,expected_value,event
-                       FROM installed_authority WHERE resource=?""",
-                    (self.resource,),
-                ).fetchone()
-                expected = (
-                    claim.generation, claim.manifest_digest,
-                    claim.plan_digest, claim.checkpoint_digest,
-                    claim.epoch, claim.stage_index,
-                    claim.host_id, claim.receipt_digest,
-                    claim.value, "publish",
-                )
-                if row != expected:
-                    raise EffectFencingRefused(
-                        "stale, unpublished or mismatched receiver-side fencing token"
-                    )
-                earlier = db.execute(
-                    "SELECT receipt_json FROM effect_log WHERE operation_id=?",
-                    (claim.operation_id,),
-                ).fetchone()
-                if earlier:
-                    receipt = json.loads(earlier[0])
-                    db.execute("COMMIT")
-                    return receipt
-                receipt: dict[str, Any] = {
-                    "schema": _SCHEMA, "operation_id": claim.operation_id,
-                    "resource": claim.resource, "generation": claim.generation,
-                    "root": claim.manifest_digest,
-                    "checkpoint_digest": claim.checkpoint_digest,
-                    "epoch": claim.epoch, "stage": claim.stage_index,
-                    "host": claim.host_id, "receipt_digest": claim.receipt_digest,
-                    "value": claim.value, "committed": True,
-                    "physical_host_attested": False,
-                    "quorum_snapshot_is_bearer_authority": False,
-                }
-                receipt["digest"] = canonical_value_digest(receipt)
-                db.execute(
-                    """INSERT INTO effect_log
-                       (operation_id,resource,generation,root,stage,value,
-                        receipt_digest,receipt_json) VALUES (?,?,?,?,?,?,?,?)""",
-                    (claim.operation_id,claim.resource,claim.generation,
-                     claim.manifest_digest,claim.stage_index,claim.value,
-                     claim.receipt_digest,
-                     json.dumps(receipt,sort_keys=True,separators=(",", ":"))),
-                )
-                db.execute(
-                    """INSERT INTO registers(resource,value,operation_id)
-                       VALUES (?,?,?)
-                       ON CONFLICT(resource) DO UPDATE SET
-                           value=excluded.value,operation_id=excluded.operation_id""",
-                    (self.resource,claim.value,claim.operation_id),
-                )
+                receipt, _executed_now = self._apply_in_transaction(db, claim)
                 db.execute("COMMIT")
-                return receipt
+                return dict(receipt)
             except BaseException:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+
+    def execute_or_replay(
+        self, *, operation_id: str, intent_digest: str, intent_payload: Any
+    ) -> FencedEffectExecutionReceipt:
+        """Implement a durable effect-owner protocol in the same SQLite transaction as the register write.
+
+        The intent digest and exact typed claim are bound before the effect.
+        Register mutation, effect log, and the protocol receipt are committed
+        together, so restart can return the original result without reapplying
+        the register update.
+        """
+        if type(operation_id) is not str or not operation_id:
+            raise EffectFencingRefused("effect operation identity is invalid")
+        _hex(intent_digest, "effect intent")
+        if not isinstance(intent_payload, Mapping) or set(intent_payload) != {"claim"}:
+            raise EffectFencingRefused("durable effect intent schema must contain exactly one claim")
+        raw_claim = intent_payload["claim"]
+        if not isinstance(raw_claim, Mapping):
+            raise EffectFencingRefused("durable effect claim must be an object")
+        claim = PublishedGroundEffect.from_dict(raw_claim)
+        if claim.resource != self.resource or claim.plan_digest != self.plan_digest:
+            raise EffectFencingRefused("receiver policy rejects effect resource or Ground plan")
+        if claim.operation_id != operation_id:
+            raise EffectFencingRefused("effect operation identity does not match the typed claim")
+        claim_json = json.dumps(claim.to_dict(),sort_keys=True,separators=(",", ":"),ensure_ascii=False)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                prior_intent = db.execute(
+                    "SELECT intent_digest,claim_json FROM effect_executor_intents WHERE operation_id=?",
+                    (operation_id,),
+                ).fetchone()
+                if prior_intent is not None:
+                    if prior_intent != (intent_digest, claim_json):
+                        raise EffectFencingRefused("effect operation identity was reused with a different intent")
+                else:
+                    db.execute(
+                        "INSERT INTO effect_executor_intents(operation_id,intent_digest,claim_json) VALUES (?,?,?)",
+                        (operation_id,intent_digest,claim_json),
+                    )
+
+                prior_receipt = db.execute(
+                    """SELECT intent_digest,effect_receipt_digest,result_json
+                       FROM effect_executor_receipts WHERE operation_id=?""",
+                    (operation_id,),
+                ).fetchone()
+                if prior_receipt is not None:
+                    stored_intent, receipt_digest, result_json = prior_receipt
+                    if stored_intent != intent_digest:
+                        raise EffectFencingRefused("effect receipt conflicts with the durable intent")
+                    result = json.loads(result_json)
+                    self._validate_effect_receipt(result, claim)
+                    effect_log = db.execute(
+                        "SELECT receipt_json FROM effect_log WHERE operation_id=?",
+                        (operation_id,),
+                    ).fetchone()
+                    if effect_log is None or json.loads(effect_log[0]) != result:
+                        raise EffectFencingRefused("effect receipt has no matching atomic effect-log record")
+                    if receipt_digest != result.get("digest"):
+                        raise EffectFencingRefused("durable effect receipt digest mismatch")
+                    db.execute("COMMIT")
+                    return FencedEffectExecutionReceipt(
+                        operation_id,intent_digest,receipt_digest,result,False
+                    )
+
+                result, executed_now = self._apply_in_transaction(db, claim)
+                result_json = json.dumps(result,sort_keys=True,separators=(",", ":"))
+                receipt_digest = result["digest"]
+                db.execute(
+                    """INSERT INTO effect_executor_receipts
+                       (operation_id,intent_digest,effect_receipt_digest,result_json)
+                       VALUES (?,?,?,?)""",
+                    (operation_id,intent_digest,receipt_digest,result_json),
+                )
+                db.execute("COMMIT")
+                return FencedEffectExecutionReceipt(
+                    operation_id,intent_digest,receipt_digest,result,executed_now
+                )
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
+    def verify_receipt(self, receipt: Any) -> bool:
+        """Verify a protocol receipt against the intent, executor receipt, and atomic effect log."""
+        try:
+            operation_id = receipt.operation_id
+            intent_digest = receipt.intent_digest
+            effect_receipt_digest = receipt.effect_receipt_digest
+            result = receipt.result
+            if (
+                type(operation_id) is not str or not operation_id
+                or type(intent_digest) is not str or _HEX.fullmatch(intent_digest) is None
+                or type(effect_receipt_digest) is not str or _HEX.fullmatch(effect_receipt_digest) is None
+                or type(receipt.executed_now) is not bool
+                or not isinstance(result, Mapping)
+            ):
+                return False
+            with self._connect() as db:
+                intent = db.execute(
+                    "SELECT intent_digest,claim_json FROM effect_executor_intents WHERE operation_id=?",
+                    (operation_id,),
+                ).fetchone()
+                stored = db.execute(
+                    """SELECT intent_digest,effect_receipt_digest,result_json
+                       FROM effect_executor_receipts WHERE operation_id=?""",
+                    (operation_id,),
+                ).fetchone()
+                effect = db.execute(
+                    "SELECT receipt_json FROM effect_log WHERE operation_id=?",
+                    (operation_id,),
+                ).fetchone()
+            if intent is None or stored is None or effect is None:
+                return False
+            stored_intent, claim_json = intent
+            receipt_intent, stored_digest, result_json = stored
+            stored_result = json.loads(result_json)
+            effect_result = json.loads(effect[0])
+            claim = PublishedGroundEffect.from_dict(json.loads(claim_json))
+            self._validate_effect_receipt(stored_result, claim)
+            return (
+                stored_intent == intent_digest
+                and receipt_intent == intent_digest
+                and stored_digest == effect_receipt_digest == stored_result.get("digest")
+                and stored_result == dict(result)
+                and effect_result == stored_result
+                and claim.operation_id == operation_id
+            )
+        except (AttributeError, KeyError, TypeError, ValueError, sqlite3.Error):
+            return False
 
     def snapshot(self) -> dict[str, Any]:
         """Observe current local fencing state and stored register, not regrant rights."""
