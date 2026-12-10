@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -582,16 +583,54 @@ class FencedGroundEffectReceiver:
                 raise
 
     @staticmethod
-    def _expected_intent_digest(operation_id: str, intent_payload: Mapping[str, Any]) -> str:
-        """Reproduce VL's domain-separated WAL intent digest without importing its package."""
-        encoded = json.dumps(
-            {"intent": dict(intent_payload), "op_id": operation_id},
+    def _canonical_intent_value(value: Any, depth: int = 0) -> Any:
+        """Mirror VL canonical JSON's accepted value domain and normalization."""
+        if depth > 32:
+            raise EffectFencingRefused("effect intent exceeds canonical JSON nesting depth")
+        if value is None or type(value) in (bool, int):
+            return value
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise EffectFencingRefused("effect intent contains a non-finite float")
+            return 0.0 if value == 0.0 else value
+        if type(value) is str:
+            value.encode("utf-8", errors="strict")
+            return value
+        if isinstance(value, (list, tuple)):
+            return [
+                FencedGroundEffectReceiver._canonical_intent_value(item, depth + 1)
+                for item in value
+            ]
+        if isinstance(value, Mapping):
+            normalized: dict[str, Any] = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise EffectFencingRefused("effect intent object keys must be exact strings")
+                key.encode("utf-8", errors="strict")
+                normalized[key] = FencedGroundEffectReceiver._canonical_intent_value(item, depth + 1)
+            return normalized
+        raise EffectFencingRefused(
+            f"effect intent contains unsupported canonical type: {type(value).__name__}"
+        )
+
+    @staticmethod
+    def _canonical_intent_json(intent_payload: Mapping[str, Any]) -> str:
+        normalized = FencedGroundEffectReceiver._canonical_intent_value(intent_payload)
+        return json.dumps(
+            normalized,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,
+        )
+
+    @staticmethod
+    def _expected_intent_digest(operation_id: str, intent_payload: Mapping[str, Any]) -> str:
+        """Reproduce VL's domain-separated WAL intent digest without importing its package."""
+        canonical = FencedGroundEffectReceiver._canonical_intent_json(
+            {"intent": intent_payload, "op_id": operation_id}
         ).encode("utf-8", errors="strict")
-        return hashlib.sha256(b"vl.wal-intent.v1\x00" + encoded).hexdigest()
+        return hashlib.sha256(b"vl.wal-intent.v1\\x00" + canonical).hexdigest()
 
     def execute_or_replay(
         self, *, operation_id: str, intent_digest: str, intent_payload: Any
@@ -603,7 +642,10 @@ class FencedGroundEffectReceiver:
         together, so restart can return the original result without reapplying
         the register update.
         """
-        if type(operation_id) is not str or not operation_id:
+        if (
+            type(operation_id) is not str or not operation_id
+            or len(operation_id) > 1024 or "\\x00" in operation_id
+        ):
             raise EffectFencingRefused("effect operation identity is invalid")
         _hex(intent_digest, "effect intent")
         if not isinstance(intent_payload, Mapping) or "claim" not in intent_payload:
@@ -620,11 +662,10 @@ class FencedGroundEffectReceiver:
         if claim.resource != self.resource or claim.plan_digest != self.plan_digest:
             raise EffectFencingRefused("receiver policy rejects effect resource or Ground plan")
         try:
-            intent_payload_json = json.dumps(
-                dict(intent_payload),sort_keys=True,separators=(",", ":"),
-                ensure_ascii=False,allow_nan=False,
-            )
-        except (TypeError, ValueError) as exc:
+            intent_payload_json = self._canonical_intent_json(intent_payload)
+        except (TypeError, ValueError, UnicodeError) as exc:
+            if isinstance(exc, EffectFencingRefused):
+                raise
             raise EffectFencingRefused("durable effect intent is not canonical JSON") from exc
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
