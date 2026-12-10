@@ -246,26 +246,38 @@ class FencedGroundEffectReceiver:
                 row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
             }
             if "claim_json" in intent_columns and "intent_payload_json" not in intent_columns:
-                db.execute(
-                    "ALTER TABLE effect_executor_intents RENAME COLUMN claim_json TO intent_payload_json"
-                )
-                legacy_rows = db.execute(
-                    "SELECT operation_id,intent_payload_json FROM effect_executor_intents"
-                ).fetchall()
-                for operation_id, raw_payload in legacy_rows:
-                    prior_payload = json.loads(raw_payload)
-                    if isinstance(prior_payload, Mapping) and "claim" in prior_payload:
-                        normalized_payload = dict(prior_payload)
-                    else:
-                        normalized_payload = {"claim": prior_payload}
-                    encoded_payload = json.dumps(
-                        normalized_payload, sort_keys=True, separators=(",", ":"),
-                        ensure_ascii=False, allow_nan=False,
-                    )
+                db.execute("BEGIN IMMEDIATE")
+                try:
                     db.execute(
-                        "UPDATE effect_executor_intents SET intent_payload_json=? WHERE operation_id=?",
-                        (encoded_payload, operation_id),
+                        "ALTER TABLE effect_executor_intents RENAME COLUMN claim_json TO intent_payload_json"
                     )
+                    legacy_rows = db.execute(
+                        "SELECT operation_id,intent_payload_json FROM effect_executor_intents"
+                    ).fetchall()
+                    for operation_id, raw_payload in legacy_rows:
+                        try:
+                            prior_payload = json.loads(raw_payload)
+                            if isinstance(prior_payload, Mapping) and "claim" in prior_payload:
+                                normalized_payload = dict(prior_payload)
+                            else:
+                                normalized_payload = {"claim": prior_payload}
+                            encoded_payload = json.dumps(
+                                normalized_payload, sort_keys=True, separators=(",", ":"),
+                                ensure_ascii=False, allow_nan=False,
+                            )
+                        except (TypeError, ValueError) as exc:
+                            raise EffectFencingRefused(
+                                "legacy durable effect intent cannot be migrated safely"
+                            ) from exc
+                        db.execute(
+                            "UPDATE effect_executor_intents SET intent_payload_json=? WHERE operation_id=?",
+                            (encoded_payload, operation_id),
+                        )
+                    db.execute("COMMIT")
+                except BaseException:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    raise
             db.execute(
                 "INSERT OR IGNORE INTO receiver_policy(resource,plan_digest) VALUES (?,?)",
                 (self.resource, self.plan_digest),
