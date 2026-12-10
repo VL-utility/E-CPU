@@ -13,9 +13,9 @@ import time
 
 import pytest
 
+from mailcpu import FencedEffectExecutionReceipt, FencedGroundEffectReceiver
 from mailcpu.fenced_effect_receiver import (
-    EffectFencingRefused, FencedEffectExecutionReceipt, FencedGroundEffectReceiver,
-    PublishedGroundEffect, published_effect,
+    EffectFencingRefused, PublishedGroundEffect, published_effect,
 )
 from mailcpu.fenced_generated_ground import FencedGroundHead, FencedGroundError
 from mailcpu.recovery_lineage import RecoveryLineageError
