@@ -323,8 +323,16 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
     )
     receiver.install(lineage, final)
     claim = published_effect(final, RESOURCE)
-    payload = {"claim": claim.to_dict()}
-    intent_digest = _vl_intent_digest(claim.operation_id, payload)
+    # The outer pipeline operation identity is independent from the receiver's
+    # semantic effect identity carried inside the typed claim.
+    operation_id = "pipeline:stage:0:external-write"
+    payload = {
+        "claim": claim.to_dict(),
+        "input": {"amount": 23},
+        "source_fp": "ground.source.v1",
+        "target_fp": "ground.target.v1",
+    }
+    intent_digest = _vl_intent_digest(operation_id, payload)
 
     with pytest.raises(EffectFencingRefused, match="intent digest"):
         receiver.execute_or_replay(
@@ -334,7 +342,7 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
         )
 
     first = receiver.execute_or_replay(
-        operation_id=claim.operation_id,
+        operation_id=operation_id,
         intent_digest=intent_digest,
         intent_payload=payload,
     )
@@ -353,7 +361,7 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
         path, resource=RESOURCE, plan_digest=lineage.plan.digest,
     )
     replay = reopened.execute_or_replay(
-        operation_id=claim.operation_id,
+        operation_id=operation_id,
         intent_digest=intent_digest,
         intent_payload=payload,
     )
@@ -372,12 +380,13 @@ def test_fenced_receiver_implements_durable_effect_executor_protocol(
     )
     assert reopened.verify_receipt(forged) is False
 
-    different_intent = canonical_value_digest({"different": payload})
+    different_payload = {**payload, "retry_context": "different"}
+    different_intent = _vl_intent_digest(operation_id, different_payload)
     with pytest.raises(EffectFencingRefused, match="reused"):
         reopened.execute_or_replay(
-            operation_id=claim.operation_id,
+            operation_id=operation_id,
             intent_digest=different_intent,
-            intent_payload=payload,
+            intent_payload=different_payload,
         )
     changed_claim = replace(claim, value=claim.value + 1)
     changed_payload = {"claim": changed_claim.to_dict()}
@@ -400,12 +409,13 @@ def test_fenced_receiver_durable_effect_executor_serializes_concurrent_replays(
     )
     receiver.install(lineage, final)
     claim = published_effect(final, RESOURCE)
-    payload = {"claim": claim.to_dict()}
-    intent_digest = _vl_intent_digest(claim.operation_id, payload)
+    operation_id = "pipeline:stage:1:external-register"
+    payload = {"claim": claim.to_dict(), "source_fp": "prior", "target_fp": "next"}
+    intent_digest = _vl_intent_digest(operation_id, payload)
 
     def execute(_index: int) -> FencedEffectExecutionReceipt:
         return receiver.execute_or_replay(
-            operation_id=claim.operation_id,
+            operation_id=operation_id,
             intent_digest=intent_digest,
             intent_payload=payload,
         )
