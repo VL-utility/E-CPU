@@ -198,6 +198,11 @@ from .fenced_effect_receiver import (
     PublishedGroundEffect,
     published_effect,
 )
+from .effect_receiver_service import (
+    AuthenticatedGroundEffectClient,
+    AuthenticatedGroundEffectService,
+    EffectReceiverServiceError,
+)
 from .seed_commit_quorum import (
     DurableSeedCommitLedger,
     SeedCommitCertificate,
@@ -1111,6 +1116,9 @@ from .observed_orbit_pipeline import (
 )
 
 __all__ = [
+    "AuthenticatedGroundEffectClient",
+    "AuthenticatedGroundEffectService",
+    "EffectReceiverServiceError",
     "EffectFencingRefused",
     "FencedEffectExecutionReceipt",
     "FencedGroundEffectReceiver",
