@@ -630,7 +630,7 @@ class FencedGroundEffectReceiver:
         canonical = FencedGroundEffectReceiver._canonical_intent_json(
             {"intent": intent_payload, "op_id": operation_id}
         ).encode("utf-8", errors="strict")
-        return hashlib.sha256(b"vl.wal-intent.v1\\x00" + canonical).hexdigest()
+        return hashlib.sha256(b"vl.wal-intent.v1\x00" + canonical).hexdigest()
 
     def execute_or_replay(
         self, *, operation_id: str, intent_digest: str, intent_payload: Any
@@ -644,7 +644,7 @@ class FencedGroundEffectReceiver:
         """
         if (
             type(operation_id) is not str or not operation_id
-            or len(operation_id) > 1024 or "\\x00" in operation_id
+            or len(operation_id) > 1024 or "\x00" in operation_id
         ):
             raise EffectFencingRefused("effect operation identity is invalid")
         _hex(intent_digest, "effect intent")
