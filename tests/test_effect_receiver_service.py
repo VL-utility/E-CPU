@@ -13,8 +13,10 @@ import time
 
 import pytest
 
-from mailcpu.effect_receiver_service import (
-    AuthenticatedGroundEffectClient, EffectReceiverServiceError,
+from mailcpu import (
+    AuthenticatedGroundEffectClient,
+    AuthenticatedGroundEffectService,
+    EffectReceiverServiceError,
 )
 from mailcpu.fenced_effect_receiver import (
     EffectFencingRefused, FencedEffectExecutionReceipt,
