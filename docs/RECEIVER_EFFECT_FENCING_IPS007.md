@@ -47,6 +47,29 @@ A subsequent effect request starts its own SQLite BEGIN IMMEDIATE transaction. W
 
 An exception in the register write rolls back the corresponding receipt. This is the resource-side atomicity missing from IPS-005.
 
+### Durable effect-executor adapter
+
+The receiver also implements a structural `execute_or_replay` / `verify_receipt`
+contract suitable for a caller that maintains a separate intent/result WAL.
+Its `FencedEffectExecutionReceipt` exposes the operation ID, caller-supplied
+intent digest, receiver receipt digest, exact JSON result, and whether this
+call executed the register mutation.
+
+The outer intent is restricted to `{"claim": PublishedGroundEffect.to_dict()}`.
+The receiver binds that exact claim and intent digest to the operation ID. In
+one `BEGIN IMMEDIATE` transaction it records the intent binding, applies or
+replays the fenced effect, stores the effect receipt, and updates the register.
+A replay checks the saved intent, typed claim, receipt digest, and underlying
+effect log. An operation ID cannot be reused for a different claim or intent.
+
+The adapter uses the same structural receipt fields as the Virtual Layer's
+`DurableEffectExecutor`, but E-CPU does not import or depend on that package.
+A caller can pass the receiver object directly when both systems share an
+in-process boundary, or expose these methods through an authenticated service
+adapter. The receipt is a resource-local commit result; it does not claim
+physical host attestation or global consensus beyond the existing installed
+fence.
+
 The resource receiver uses SQLite write transactions as its local serialization primitive. Per official SQLite documentation, BEGIN IMMEDIATE obtains the writer reservation before reading and changing local state. The receiver configures WAL and synchronous=FULL; crash durability still depends on underlying storage, and no local SQLite mode can provide remote multi-machine consensus.
 
 ## Adversarial tests
