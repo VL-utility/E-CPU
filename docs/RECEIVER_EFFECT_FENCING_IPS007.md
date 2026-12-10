@@ -56,11 +56,23 @@ intent digest, receiver receipt digest, exact JSON result, and whether this
 call executed the register mutation.
 
 The outer intent is restricted to `{"claim": PublishedGroundEffect.to_dict()}`.
-The receiver binds that exact claim and intent digest to the operation ID. In
-one `BEGIN IMMEDIATE` transaction it records the intent binding, applies or
-replays the fenced effect, stores the effect receipt, and updates the register.
-A replay checks the saved intent, typed claim, receipt digest, and underlying
-effect log. An operation ID cannot be reused for a different claim or intent.
+The receiver independently recomputes the Virtual Layer
+`vl.wal-intent.v1` digest using the shared formula:
+
+```text
+SHA256(
+  UTF8("vl.wal-intent.v1") || 0x00 ||
+  canonicalJSON({"intent": intent_payload, "op_id": operation_id})
+)
+```
+
+It refuses a supplied digest that does not bind the exact operation identity
+and claim. It binds that verified digest and exact claim to the operation ID.
+In one `BEGIN IMMEDIATE` transaction it records the intent binding, applies
+or replays the fenced effect, stores the effect receipt, and updates the
+register. A replay checks the saved intent, typed claim, receipt digest, and
+underlying effect log. An operation ID cannot be reused for a different claim
+or intent.
 
 The adapter uses the same structural receipt fields as the Virtual Layer's
 `DurableEffectExecutor`, but E-CPU does not import or depend on that package.
