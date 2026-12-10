@@ -564,7 +564,7 @@ class FencedGroundEffectReceiver:
             separators=(",", ":"),
             allow_nan=False,
         ).encode("utf-8", errors="strict")
-        return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
+        return hashlib.sha256(b"vl.wal-intent.v1\x00" + encoded).hexdigest()
 
     def execute_or_replay(
         self, *, operation_id: str, intent_digest: str, intent_payload: Any
