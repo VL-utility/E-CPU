@@ -26,17 +26,42 @@ from test_fenced_generated_ground import _bootstrap, _host, _restart, _lineage
 RESOURCE = "/virtual-layer/effects/ips007-register"
 
 
+def _vl_canonical(value: object) -> object:
+    """Mirror the public Virtual Layer JSON value normalizer for digest tests."""
+    if value is None or type(value) in (bool, int):
+        return value
+    if type(value) is float:
+        import math
+        if not math.isfinite(value):
+            raise ValueError("non-finite JSON number")
+        return 0.0 if value == 0.0 else value
+    if type(value) is str:
+        value.encode("utf-8", errors="strict")
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_vl_canonical(item) for item in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("canonical object key is not a string")
+            key.encode("utf-8", errors="strict")
+            result[key] = _vl_canonical(item)
+        return result
+    raise ValueError("unsupported canonical value")
+
+
 def _vl_intent_digest(operation_id: str, intent_payload: dict[str, object]) -> str:
     """Independent reproduction of VL's vl.wal-intent.v1 digest contract."""
     encoded = json.dumps(
-        {"intent": intent_payload, "op_id": operation_id},
+        _vl_canonical({"intent": intent_payload, "op_id": operation_id}),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
     ).encode("utf-8")
     import hashlib
-    return hashlib.sha256(b"vl.wal-intent.v1\x00" + encoded).hexdigest()
+    return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
 
 
 def _published_two_stage(root: Path):
@@ -509,3 +534,40 @@ def test_receiver_legacy_intent_migration_rolls_back_invalid_rows(
     assert "claim_json" in columns
     assert "intent_payload_json" not in columns
     assert row == ("legacy-op", "a" * 64, "{not-json")
+
+
+def test_intent_digest_matches_virtual_layer_canonicalization() -> None:
+    """Tuple/list normalization and negative-zero normalization match VL's canonical bytes."""
+    operation_id = "pipeline:canonical-boundary"
+    payload = {
+        "claim": {"operation": "semantic-effect"},
+        "nested": {"coordinates": (1, -0.0, [2, 3.5])},
+    }
+    expected = json.dumps(
+        {
+            "intent": {
+                "claim": {"operation": "semantic-effect"},
+                "nested": {"coordinates": [1, 0.0, [2, 3.5]]},
+            },
+            "op_id": operation_id,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    import hashlib
+    assert FencedGroundEffectReceiver._expected_intent_digest(
+        operation_id, payload
+    ) == hashlib.sha256(b"vl.wal-intent.v1\\x00" + expected).hexdigest()
+
+
+def test_intent_digest_rejects_noncanonical_mapping_keys_and_numbers() -> None:
+    with pytest.raises(EffectFencingRefused, match="keys"):
+        FencedGroundEffectReceiver._expected_intent_digest(
+            "operation", {"claim": {}, "invalid": {1: "not a string key"}}
+        )
+    with pytest.raises(EffectFencingRefused, match="non-finite"):
+        FencedGroundEffectReceiver._expected_intent_digest(
+            "operation", {"claim": {}, "invalid": float("nan")}
+        )
