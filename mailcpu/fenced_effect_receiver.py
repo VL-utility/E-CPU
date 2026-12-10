@@ -554,6 +554,18 @@ class FencedGroundEffectReceiver:
                     db.execute("ROLLBACK")
                 raise
 
+    @staticmethod
+    def _expected_intent_digest(operation_id: str, intent_payload: Mapping[str, Any]) -> str:
+        """Reproduce VL's domain-separated WAL intent digest without importing its package."""
+        encoded = json.dumps(
+            {"intent": dict(intent_payload), "op_id": operation_id},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8", errors="strict")
+        return hashlib.sha256(b"vl.wal-intent.v1\\x00" + encoded).hexdigest()
+
     def execute_or_replay(
         self, *, operation_id: str, intent_digest: str, intent_payload: Any
     ) -> FencedEffectExecutionReceipt:
@@ -573,6 +585,11 @@ class FencedGroundEffectReceiver:
         if not isinstance(raw_claim, Mapping):
             raise EffectFencingRefused("durable effect claim must be an object")
         claim = PublishedGroundEffect.from_dict(raw_claim)
+        expected_intent_digest = self._expected_intent_digest(operation_id, intent_payload)
+        if intent_digest != expected_intent_digest:
+            raise EffectFencingRefused(
+                "effect intent digest does not bind the supplied operation identity and claim"
+            )
         if claim.resource != self.resource or claim.plan_digest != self.plan_digest:
             raise EffectFencingRefused("receiver policy rejects effect resource or Ground plan")
         if claim.operation_id != operation_id:
