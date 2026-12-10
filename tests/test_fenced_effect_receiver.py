@@ -476,3 +476,36 @@ def test_receiver_migrates_prior_claim_only_executor_intent_rows(
     assert FencedGroundEffectReceiver._expected_intent_digest(
         claim.operation_id, json.loads(stored[1])
     ) == old_digest
+
+
+def test_receiver_legacy_intent_migration_rolls_back_invalid_rows(
+    tmp_path: Path,
+) -> None:
+    """A malformed legacy row cannot leave a renamed or partially migrated schema."""
+    path = tmp_path/"invalid-legacy-effect-intent.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TABLE effect_executor_intents (
+                operation_id TEXT PRIMARY KEY,
+                intent_digest TEXT NOT NULL,
+                claim_json TEXT NOT NULL
+            )"""
+        )
+        db.execute(
+            "INSERT INTO effect_executor_intents VALUES (?,?,?)",
+            ("legacy-op", "a" * 64, "{not-json"),
+        )
+    with pytest.raises(EffectFencingRefused, match="cannot be migrated safely"):
+        FencedGroundEffectReceiver(
+            path, resource=RESOURCE, plan_digest="a" * 64,
+        )
+    with sqlite3.connect(path) as db:
+        columns = {
+            row[1] for row in db.execute("PRAGMA table_info(effect_executor_intents)").fetchall()
+        }
+        row = db.execute(
+            "SELECT operation_id,intent_digest,claim_json FROM effect_executor_intents"
+        ).fetchone()
+    assert "claim_json" in columns
+    assert "intent_payload_json" not in columns
+    assert row == ("legacy-op", "a" * 64, "{not-json")
